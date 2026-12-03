@@ -384,21 +384,57 @@ begin
 end;
 $$;
 
+-- Function grants are checked with has_function_privilege() instead of a
+-- call: on the Supabase image, a refused function call by anon,
+-- authenticated or service_role crashes the backend (supautils hint_roles)
+-- instead of raising 42501. Table writes raise normally and are exercised.
+do $$
+declare
+  r text;
+  f text;
+  offenders text[] := '{}';
+begin
+  foreach r in array array['anon','authenticated'] loop
+    foreach f in array array[
+      'public.set_privacy_level(uuid,smallint,uuid)',
+      'public.set_incident_member(uuid,uuid,timestamptz,uuid)',
+      'public.remove_incident_member(uuid,uuid,uuid)',
+      'public.set_incident_face_tier(uuid,uuid,smallint,uuid)',
+      'public.incident_scope_faces(uuid,smallint)',
+      'private.assert_privacy_officer(uuid)',
+      'private.audit_privacy_profile_change()'
+    ] loop
+      if has_function_privilege(r, f, 'execute') then
+        offenders := offenders || format('%s:%s', r, f);
+      end if;
+    end loop;
+  end loop;
+  foreach f in array array[
+    'public.set_privacy_level(uuid,smallint,uuid)',
+    'public.set_incident_member(uuid,uuid,timestamptz,uuid)',
+    'public.remove_incident_member(uuid,uuid,uuid)',
+    'public.set_incident_face_tier(uuid,uuid,smallint,uuid)',
+    'public.incident_scope_faces(uuid,smallint)'
+  ] loop
+    if not has_function_privilege('service_role', f, 'execute') then
+      offenders := offenders || format('service_role:%s missing', f);
+    end if;
+  end loop;
+  if cardinality(offenders) > 0 then
+    raise exception 'unexpected EXECUTE grants on privacy-level functions: %', offenders;
+  end if;
+end;
+$$;
+
 do $$
 declare
   cpo text := current_setting('mongolz_test.cpo');
-  investigator uuid := current_setting('mongolz_test.investigator')::uuid;
   incident uuid := current_setting('mongolz_test.incident')::uuid;
 begin
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',cpo,'role','authenticated',
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
   set local role authenticated;
-  begin
-    perform public.set_privacy_level(investigator, 3::smallint, cpo::uuid);
-    raise exception 'authenticated executed set_privacy_level';
-  exception when insufficient_privilege then null;
-  end;
   begin
     insert into public.incident_members(incident_id,user_id) values (incident, cpo::uuid);
     raise exception 'authenticated inserted an incident member';
@@ -410,8 +446,8 @@ begin
   exception when insufficient_privilege then null;
   end;
   begin
-    perform 1 from public.incident_scope_faces(incident, 3::smallint);
-    raise exception 'authenticated executed incident_scope_faces';
+    update public.incident_faces set tier=1 where incident_id = incident;
+    raise exception 'authenticated updated a face tier';
   exception when insufficient_privilege then null;
   end;
   reset role;
