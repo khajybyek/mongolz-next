@@ -51,6 +51,13 @@ export const READ_ACTIONS = {
   ALERTS_EXPORTED: "ALERTS_EXPORTED",
   /** Un-masked reveal output was downloaded / played back. */
   REVEAL_OUTPUT_DOWNLOADED: "REVEAL_OUTPUT_DOWNLOADED",
+  /**
+   * A case's evidence clip was rendered at the viewer's privacy level (P0–P3)
+   * and streamed. `detail` names the incident, the evidence row and the level.
+   */
+  LEVEL_VIEW: "LEVEL_VIEW",
+  /** A level view was refused (not a member of the case) — counterpart of LEVEL_VIEW. */
+  LEVEL_VIEW_DENIED: "LEVEL_VIEW_DENIED",
 } as const;
 
 export type ReadAction = (typeof READ_ACTIONS)[keyof typeof READ_ACTIONS];

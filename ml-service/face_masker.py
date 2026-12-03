@@ -257,10 +257,19 @@ class FaceMasker:
         self.cache = merge_overlapping(self.cache)
         return self.cache
 
-    def mask(self, frame: np.ndarray, keep_boxes: Iterable[Box] = (), keep_iou: float = 0.3) -> np.ndarray:
+    def mask(
+        self,
+        frame: np.ndarray,
+        keep_boxes: Iterable[Box] = (),
+        keep_iou: float = 0.3,
+        *,
+        keep_if: Callable[[Box], bool] | None = None,
+    ) -> np.ndarray:
         """Return a copy of ``frame`` with every cached face masked, except
-        faces overlapping a ``keep_boxes`` entry (reveal targets). In
-        ``fail_closed`` mode an unavailable detector blacks out the full frame."""
+        faces overlapping a ``keep_boxes`` entry (reveal targets) and faces
+        whose cached box satisfies ``keep_if`` (the privacy-level view keeps
+        every face outside a never-reveal zone this way). In ``fail_closed``
+        mode an unavailable detector blacks out the full frame regardless."""
         # Local import: recording_pipeline imports this module too.
         from recording_pipeline import _cubist_anonymize
 
@@ -280,6 +289,8 @@ class FaceMasker:
         out = frame.copy()
         for (x1, y1, x2, y2), _ttl, tier in boxes:
             if keep and any(iou((x1, y1, x2, y2), kb) > keep_iou for kb in keep):
+                continue
+            if keep_if is not None and keep_if((x1, y1, x2, y2)):
                 continue
             bw, bh = x2 - x1, y2 - y1
             pad_x = int(bw * self.pad_ratio)

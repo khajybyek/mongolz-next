@@ -42,6 +42,7 @@ import {
   KeyRound,
   UserRoundCheck,
   BriefcaseBusiness,
+  FolderLock,
   ServerCog,
   type LucideIcon,
 } from "lucide-react";
@@ -85,6 +86,9 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/playback", icon: PlayCircle, labelKey: "nav_playback", shortLabelKey: "tab_playback", keywords: ["recording", "video"] },
       { href: "/alerts", icon: Bell, labelKey: "nav_alerts", shortLabelKey: "tab_alerts", adminOnly: true, keywords: ["history", "csv"] },
       { href: "/incidents", icon: BriefcaseBusiness, labelKey: "nav_incidents", adminOnly: true, keywords: ["case", "investigation", "evidence"] },
+      // Case evidence at the viewer's privacy level (P0–P3). Viewers reach it
+      // too: case membership, not the system role, decides what they see.
+      { href: "/cases", icon: FolderLock, labelKey: "nav_cases", keywords: ["my cases", "privacy level", "evidence", "court"] },
       { href: "/search", icon: Search, labelKey: "nav_search", adminOnly: true, keywords: ["face", "similarity"] },
       { href: "/analytics", icon: BarChart3, labelKey: "nav_analytics", shortLabelKey: "tab_analytics", keywords: ["charts", "stats"] },
     ],

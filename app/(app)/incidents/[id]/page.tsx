@@ -61,6 +61,9 @@ function eventLabel(type: string, copy: ReturnType<typeof incidentCopy>) {
   if (type === "recording_attached") return copy.eventRecording;
   if (type === "hold_changed") return copy.eventHold;
   if (type === "package_exported") return copy.eventPackage;
+  if (type === "member_added") return copy.eventMemberAdded;
+  if (type === "member_removed") return copy.eventMemberRemoved;
+  if (type === "tier_changed") return copy.eventTierChanged;
   return type;
 }
 

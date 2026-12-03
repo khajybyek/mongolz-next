@@ -63,6 +63,7 @@ from privacy_schedule import get_privacy_schedule_cache, init_privacy_schedule_c
 from privacy_protection import (
     ProtectedTimeline,
     fail_closed_timeline,
+    finite_float,
     load_protected_timeline,
     parse_duration,
     parse_timestamp,
@@ -78,6 +79,8 @@ from embedding_fusion import FrameEmbedding, fuse_weighted_mean, fuse_median, co
 from tcp_forward import tunnel_status
 from telemetry import init_telemetry
 from view_renderer import render_blurred_frame, render_blurred_view
+from level_view import render_level_view
+from reveal_job import RevealProcessor
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("mongolz-ml")
@@ -1185,6 +1188,14 @@ def _view_protection(recording_id: str, row: dict) -> ProtectedTimeline:
 
 async def _evidence_recording_blob(recording_id: str) -> tuple[bytes, int | None, ProtectedTimeline]:
     """Load the best available recording source for a fully masked export."""
+    blob, duration, protection, _camera_id = await _evidence_recording_source(recording_id)
+    return blob, duration, protection
+
+
+async def _evidence_recording_source(
+    recording_id: str,
+) -> tuple[bytes, int | None, ProtectedTimeline, str | None]:
+    """``_evidence_recording_blob`` plus the recording's camera id (privacy zones)."""
     if not storage or not storage.client:
         raise HTTPException(503, "service not ready")
     try:
@@ -1216,7 +1227,7 @@ async def _evidence_recording_blob(recording_id: str) -> tuple[bytes, int | None
         raise HTTPException(500, "recording source unavailable")
     protection = await asyncio.to_thread(_view_protection, recording_id, row)
     duration = int(row["duration_sec"]) if row.get("duration_sec") is not None else None
-    return blob, duration, protection
+    return blob, duration, protection, row.get("camera_id")
 
 
 def _evidence_range(start_sec: float, end_sec: float, duration_sec: int | None) -> tuple[float, float]:
@@ -1279,6 +1290,173 @@ async def evidence_frame_endpoint(recording_id: str, at_sec: float):
         log.warning("evidence: frame render failed (%s): %s", recording_id[:8], type(exc).__name__)
         raise HTTPException(500, "evidence frame render failed")
     return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+# ── Privacy-level evidence view (P0–P3, level_view.py) ─────────
+# A case's evidence clip (one incident_recordings row) rendered for the
+# viewer's privacy level: P0 masks every face (= /evidence-clip), P1/P2
+# restore the incident's faces of tier ≤ level, P3 restores every face.
+# Privacy-mode frames (ADR 0012) and never-reveal zones stay masked at every
+# level. The web computes the level from the viewer's profile + membership.
+_LEVEL_VIEW_LEVELS = {"0": 0, "1": 1, "2": 2, "3": 3}
+_LEVEL_VIEW_VIEWER_MAX = 254
+
+
+def _level_view_params(level: str | None, viewer: str | None) -> tuple[int, str]:
+    """Strict query parsing — anything else is a 400, never a default level.
+
+    Parsed by hand (not ``level: int``) so a malformed value is a 400 like
+    every other validation error here, not FastAPI's 422."""
+    parsed = _LEVEL_VIEW_LEVELS.get(level) if level is not None else None
+    if parsed is None:
+        raise HTTPException(400, "invalid level")
+    if (
+        viewer is None
+        or not 1 <= len(viewer) <= _LEVEL_VIEW_VIEWER_MAX
+        or not viewer.strip()
+        or not viewer.isprintable()
+    ):
+        raise HTTPException(400, "invalid viewer")
+    return parsed, viewer.strip()
+
+
+async def _load_evidence_item(evidence_id: str) -> dict:
+    """The incident_recordings row; 404 when missing or its recording is gone."""
+    if not storage or not storage.client:
+        raise HTTPException(503, "service not ready")
+    try:
+        result = await asyncio.to_thread(
+            lambda: storage.client.table("incident_recordings")
+            .select("id, incident_id, recording_id, clip_start_sec, clip_end_sec")
+            .eq("id", evidence_id)
+            .maybe_single()
+            .execute()
+        )
+    except Exception as exc:
+        log.warning("level view: evidence lookup failed (%s): %s", evidence_id[:8], type(exc).__name__)
+        raise HTTPException(500, "evidence lookup failed")
+    row = result.data if result else None
+    if not isinstance(row, dict) or not row:
+        raise HTTPException(404, "evidence not found")
+    if not row.get("recording_id"):
+        # Released hold: the recording was deleted, only metadata remains.
+        raise HTTPException(404, "evidence recording unavailable")
+    return row
+
+
+def _level_view_targets(incident_id: str, level: int) -> list[np.ndarray]:
+    """Embeddings of the incident's faces this level may see (tier ≤ level).
+
+    ``incident_scope_faces`` is service-role only; pgvector arrives as text
+    ("[0.1,…]") through PostgREST — parsed like faces.embedding elsewhere
+    (``_embedding_to_np``: 512 floats or the row is unusable). Synchronous:
+    run it in a worker thread. A failed or malformed read raises — an outage
+    must not render as "nobody in scope"."""
+    result = storage.client.rpc(
+        "incident_scope_faces", {"p_incident": incident_id, "p_level": level}
+    ).execute()
+    rows = getattr(result, "data", None)
+    if not isinstance(rows, list):
+        raise RuntimeError("invalid incident_scope_faces response")
+    targets: list[np.ndarray] = []
+    dropped = 0
+    for row in rows:
+        tier = row.get("tier") if isinstance(row, dict) else None
+        vector = _embedding_to_np(row.get("embedding")) if isinstance(row, dict) else None
+        # Defence in depth: whatever the RPC returned, never restore a face
+        # outside this level's scope (and never on an unreadable template).
+        if isinstance(tier, bool) or not isinstance(tier, int) or not 1 <= tier <= level or vector is None:
+            dropped += 1
+            continue
+        targets.append(vector)
+    if dropped:
+        log.warning("level view: %d incident scope row(s) unusable — kept masked", dropped)
+    return targets
+
+
+@app.get("/evidence/{evidence_id}/level-view", dependencies=[Depends(require_token)])
+async def evidence_level_view_endpoint(
+    evidence_id: str, level: str | None = None, viewer: str | None = None
+):
+    """Render an incident evidence clip for privacy level 0–3; ``viewer`` is
+    burned into every frame of levels 1–3 together with the time."""
+    if not _UUID_RE.match(evidence_id):
+        raise HTTPException(400, "invalid evidence_id")
+    level_value, viewer_name = _level_view_params(level, viewer)
+    if level_value > 0 and face_engine is None:
+        # Matching and keep-all masking need the detector; without it the
+        # fail-closed masker would black out every frame.
+        raise HTTPException(503, "service not ready")
+
+    item = await _load_evidence_item(evidence_id)
+    recording_id = str(item["recording_id"])
+    clip_start = finite_float(item.get("clip_start_sec"))
+    clip_end = finite_float(item.get("clip_end_sec"))
+    if clip_start is None or clip_end is None:
+        log.warning("level view: evidence %s has an unreadable clip interval", evidence_id[:8])
+        raise HTTPException(500, "evidence lookup failed")
+
+    # The scope is read before the original is decrypted.
+    targets: list[np.ndarray] = []
+    if level_value in (1, 2):
+        incident_id = item.get("incident_id")
+        try:
+            if not incident_id:
+                raise RuntimeError("evidence row without incident")
+            targets = await asyncio.to_thread(_level_view_targets, str(incident_id), level_value)
+        except Exception as exc:
+            log.warning("level view: incident scope unavailable (%s): %s", evidence_id[:8], type(exc).__name__)
+            raise HTTPException(503, "evidence scope unavailable")
+
+    blob, duration, protection, camera_id = await _evidence_recording_source(recording_id)
+    start_sec, end_sec = _evidence_range(clip_start, clip_end, duration)
+
+    processor: RevealProcessor | None = None
+    zones: list[dict] = []
+    if level_value > 0:
+        # Fresh per request: it owns the stateful masker of this render.
+        processor = RevealProcessor(face_engine, storage)
+        try:
+            zones = await asyncio.to_thread(processor._load_privacy_zones, camera_id)
+        except Exception as exc:
+            # Reveal refuses on unreadable zones too: no face is restored
+            # while the rules that keep some of them masked are unknown.
+            log.warning("level view: privacy zones unavailable (%s): %s", evidence_id[:8], type(exc).__name__)
+            raise HTTPException(503, "privacy rules unavailable")
+
+    watermark_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    work = tempfile.mkdtemp(prefix="mongolz-level-view-")
+    input_mp4 = os.path.join(work, "source.mp4")
+    output_mp4 = os.path.join(work, f"level-{level_value}.mp4")
+    try:
+        with open(input_mp4, "wb") as handle:
+            handle.write(blob)
+        async with _render_semaphore:
+            if processor is None:
+                # P0: exactly the fully masked evidence clip.
+                await asyncio.to_thread(
+                    render_blurred_view, input_mp4, output_mp4, face_engine, start_sec, end_sec, protection
+                )
+            else:
+                await asyncio.to_thread(
+                    render_level_view, processor, input_mp4, output_mp4, start_sec, end_sec, protection,
+                    level=level_value, targets=targets, privacy_zones=zones,
+                    viewer=viewer_name, watermark_at=watermark_at,
+                )
+        if not os.path.isfile(output_mp4) or os.path.getsize(output_mp4) < 1000:
+            raise RuntimeError("empty clip")
+    except Exception as exc:
+        shutil.rmtree(work, ignore_errors=True)
+        log.warning("level view: render failed (%s, P%d): %s", evidence_id[:8], level_value, type(exc).__name__)
+        raise HTTPException(500, "evidence level view render failed")
+    return FileResponse(
+        output_mp4,
+        media_type="video/mp4",
+        filename=f"{evidence_id}-p{level_value}.mp4",
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"},
+        background=BackgroundTask(shutil.rmtree, work, ignore_errors=True),
+    )
 
 
 async def _render_view_cold(recording_id: str, cache_path: str):

@@ -39,7 +39,7 @@ import tempfile
 import threading
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import cv2
 import numpy as np
@@ -168,6 +168,7 @@ class RevealProcessor:
         # None = the process-wide cache (main.py lifespan, same storage).
         # Only its uncached `schedule_strict` read is used here.
         self.privacy_cache = privacy_cache
+        self._begin_selective_render()
 
     async def run(self, job_id: str):
         if not self.storage.client:
@@ -736,14 +737,15 @@ class RevealProcessor:
             stderr=subprocess.DEVNULL,
         )
 
-        # Fresh persistence cache per job (the masker is stateful per stream).
-        if hasattr(self, "_masker"):
-            del self._masker
+        # Fresh persistence cache + match cadence per job (both are stateful
+        # per stream).
+        self._begin_selective_render()
 
-        # 10 frame тутамд detect (хурдасгана — Railway CPU дээр)
+        def match(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
+            # Looked up per call: tests wrap `_find_target_boxes` on the instance.
+            return self._find_target_boxes(frame, target_embeddings, threshold)
+
         frame_idx = 0
-        detect_every = 10
-        last_match_boxes: list[tuple[int, int, int, int]] = []
         progress_step = max(1, total_frames // 20)  # 20 удаа progress update
         last_progress_update = 0
         # ADR 0012 bookkeeping: in-scope frames, and those withheld because
@@ -751,7 +753,6 @@ class RevealProcessor:
         scope_frames = 0
         withheld_frames = 0
         withheld_by_span = 0
-        redetect = False
 
         try:
             while True:
@@ -777,45 +778,24 @@ class RevealProcessor:
                     )
                 )
 
-                # Captured in privacy mode (ADR 0012): never matched, never
-                # revealed. Checked on EVERY frame — boxes matched on an
-                # earlier standard frame are not carried into it either.
-                protected = protection is not None and protection.covers(frame_time_sec)
+                # Every face masked except the matched targets; scope, privacy
+                # zones and privacy-mode frames handled by the shared step.
+                output, protected = self._mask_frame_selectively(
+                    frame,
+                    frame_idx,
+                    frame_time_sec,
+                    match=match,
+                    privacy_zones=privacy_zones,
+                    protection=protection,
+                    frame_size=(w, h),
+                    in_scope=in_scope,
+                )
                 if in_scope:
                     scope_frames += 1
-                if protected:
-                    if in_scope:
+                    if protected:
                         withheld_frames += 1
                         if protection.covered_by_spans(frame_time_sec):
                             withheld_by_span += 1
-                    last_match_boxes = []
-                    # Match again on the first frame after the stretch.
-                    redetect = True
-                elif frame_idx % detect_every == 0 or redetect:
-                    redetect = False
-                    if in_scope:
-                        # Re-compute матч хэсгүүд — олон target-аас аль нэг нь тохирвол keep
-                        last_match_boxes = self._find_target_boxes(
-                            frame, target_embeddings, threshold
-                        )
-                        # Privacy zones filter — bbox center нь зон руу орсон
-                        # match-ыг reveal-аас хасна. ADR-0003 + privacy_zones
-                        # never_reveal=true row-уудаар.
-                        if privacy_zones and last_match_boxes:
-                            last_match_boxes = self._filter_by_privacy_zones(
-                                last_match_boxes, privacy_zones, w, h
-                            )
-                    else:
-                        # Scope-аас гадуур: бүх face-ыг блюртэй үлдээх → match-гүй
-                        last_match_boxes = []
-
-                # Бүх нүүрийг blur, сонгосон бүс л original үлдэх (Haar only — fast)
-                # Scope-аас гадуур / privacy mode үед keep хоосон тул бүгд masked.
-                output = self._selective_blur(
-                    frame,
-                    last_match_boxes if in_scope and not protected else [],
-                    identify=not protected,
-                )
 
                 # Watermark — accountability layer (admin email + timestamp)
                 if watermark_email:
@@ -1059,12 +1039,86 @@ class RevealProcessor:
                 matches.append((x1, y1, x2, y2))
         return matches
 
+    # ─────────────────────────────────────────────
+    # Selective masking, one frame at a time — shared by the reveal job and
+    # the privacy-level evidence view (``level_view``).
+    # ─────────────────────────────────────────────
+    # InsightFace matching runs every Nth frame (Railway CPU); the masker
+    # itself runs on every frame.
+    _DETECT_EVERY = 10
+
+    def _begin_selective_render(self) -> None:
+        """Reset the per-stream state of a selective render: the masker's
+        persistence cache and the match cadence. One render per instance at
+        a time — reveal jobs are serialised by ``_REVEAL_SLOTS``; the level
+        view uses a fresh processor per request."""
+        if hasattr(self, "_masker"):
+            del self._masker
+        self._keep_boxes: list[tuple[int, int, int, int]] = []
+        self._redetect = False
+
+    def _mask_frame_selectively(
+        self,
+        frame: np.ndarray,
+        frame_idx: int,
+        frame_time_sec: float,
+        *,
+        match: Callable[[np.ndarray], list[tuple[int, int, int, int]]],
+        privacy_zones: list[dict] | None,
+        protection: ProtectedTimeline | None,
+        frame_size: tuple[int, int],
+        in_scope: bool = True,
+    ) -> tuple[np.ndarray, bool]:
+        """Mask every face on one frame except the ones ``match`` keeps.
+
+        Returns ``(output, protected)``. ``match(frame)`` returns the boxes
+        to keep (reveal: faces at cosine ≥ threshold to a target); it runs on
+        every ``_DETECT_EVERY``-th frame and its result is carried over in
+        between. Boxes centred in a never-reveal privacy zone are dropped.
+        Outside ``in_scope`` nothing is kept.
+
+        A frame captured in privacy mode (ADR 0012) is never matched — no
+        embedding is computed for it, not even by the masker — and every face
+        on it stays masked. Checked on EVERY frame: boxes matched on an
+        earlier standard frame are not carried into it, and matching runs
+        again on the first standard frame after the stretch.
+        """
+        protected = protection is not None and protection.covers(frame_time_sec)
+        if protected:
+            self._keep_boxes = []
+            self._redetect = True
+        elif frame_idx % self._DETECT_EVERY == 0 or self._redetect:
+            self._redetect = False
+            if in_scope:
+                # Re-compute матч хэсгүүд — олон target-аас аль нэг нь тохирвол keep
+                boxes = match(frame)
+                # Privacy zones filter — bbox center нь зон руу орсон
+                # match-ыг reveal-аас хасна. ADR-0003 + privacy_zones
+                # never_reveal=true row-уудаар.
+                if privacy_zones and boxes:
+                    frame_w, frame_h = frame_size
+                    boxes = self._filter_by_privacy_zones(boxes, privacy_zones, frame_w, frame_h)
+                self._keep_boxes = boxes
+            else:
+                # Scope-аас гадуур: бүх face-ыг блюртэй үлдээх → match-гүй
+                self._keep_boxes = []
+
+        # Бүх нүүрийг blur, сонгосон бүс л original үлдэх.
+        # Scope-аас гадуур / privacy mode үед keep хоосон тул бүгд masked.
+        output = self._selective_blur(
+            frame,
+            self._keep_boxes if in_scope and not protected else [],
+            identify=not protected,
+        )
+        return output, protected
+
     def _selective_blur(
         self,
         frame: np.ndarray,
         keep_boxes: list[tuple[int, int, int, int]],
         *,
         identify: bool = True,
+        keep_if: Callable[[tuple[int, int, int, int]], bool] | None = None,
     ) -> np.ndarray:
         """Mask every detected face except the reveal targets (keep_boxes).
 
@@ -1077,6 +1131,9 @@ class RevealProcessor:
         masker places its boxes with the detector alone, so not even the
         masking pass computes an embedding for that frame. The mask itself is
         the one a frame without any match gets.
+
+        ``keep_if`` (the level-3 evidence view) additionally leaves every
+        cached face box it accepts unmasked; see ``FaceMasker.mask``.
         """
         if not hasattr(self, "_masker"):
             self._masker = FaceMasker(
@@ -1088,7 +1145,9 @@ class RevealProcessor:
                 fail_closed=True,
             )
         self._masker.embeddings_allowed = identify
-        return self._masker.mask(frame, keep_boxes)
+        if keep_if is None:
+            return self._masker.mask(frame, keep_boxes)
+        return self._masker.mask(frame, keep_boxes, keep_if=keep_if)
 
     @staticmethod
     def _draw_watermark(

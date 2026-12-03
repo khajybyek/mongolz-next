@@ -9,6 +9,7 @@
  *   GET  /stream/:camera_id  — HLS playlist
  *   POST /camera/start  — RTSP уншиж эхлэх
  *   POST /camera/stop   — RTSP зогсоох
+ *   GET  /evidence/:id/level-view — case evidence rendered for a privacy level (P0–P3)
  */
 
 const ML_URL = process.env.NEXT_PUBLIC_ML_SERVICE_URL ?? "http://localhost:8000";
@@ -213,6 +214,70 @@ export async function mlTriggerReveal(jobId: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ job_id: jobId }),
   });
+}
+
+export interface LevelViewOptions {
+  /** Browser byte-range request, forwarded so the player can seek / probe. */
+  range?: string | null;
+  ifRange?: string | null;
+  /** The incoming request's signal: a closed tab stops the upstream render. */
+  signal?: AbortSignal;
+}
+
+/**
+ * Time to wait for the ML service to START answering a level view. A cold
+ * render (decrypt → restore the faces this level may see → mask the rest →
+ * re-encode) takes seconds to tens of seconds; once the headers arrive the
+ * timer is cleared, so a long clip still streams to the end.
+ */
+const LEVEL_VIEW_HEADERS_TIMEOUT_MS = 55_000;
+
+/**
+ * `GET /evidence/{evidence_id}/level-view?level=&viewer=` — a case's evidence
+ * clip rendered for one privacy level (P0 masks every face … P3 restores every
+ * face). `evidenceId` is incident_recordings.id. The CALLER must have computed
+ * `level` from the viewer's own profile and membership (lib/privacy-levels);
+ * this helper only refuses a value outside 0..3.
+ *
+ * Resolves with the raw upstream response for 2xx and 416 (the route passes
+ * both through, like /api/recordings/[id]/view); throws MLError otherwise.
+ */
+export async function mlLevelView(
+  evidenceId: string,
+  level: number,
+  viewer: string,
+  opts: LevelViewOptions = {},
+): Promise<Response> {
+  if (!Number.isInteger(level) || level < 0 || level > 3) {
+    throw new MLError("ML level-view: invalid privacy level");
+  }
+  const headers = new Headers();
+  if (ML_TOKEN) headers.set("Authorization", `Bearer ${ML_TOKEN}`);
+  if (opts.range) {
+    headers.set("Range", opts.range);
+    if (opts.ifRange) headers.set("If-Range", opts.ifRange);
+  }
+
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new Error("ML level-view: timeout")), LEVEL_VIEW_HEADERS_TIMEOUT_MS);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal;
+  const params = new URLSearchParams({ level: String(level), viewer });
+
+  let res: Response;
+  try {
+    res = await fetch(
+      `${ML_URL}/evidence/${encodeURIComponent(evidenceId)}/level-view?${params}`,
+      { headers, signal, cache: "no-store" },
+    );
+  } catch (e) {
+    throw new MLError(`ML level-view: unreachable (${e instanceof Error ? e.name : "error"})`);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (res.ok || res.status === 416) return res;
+  const text = await res.text().catch(() => "");
+  throw new MLError(`ML level-view: ${res.status} ${text.slice(0, 200)}`, res.status);
 }
 
 export function isMlAvailable(): boolean {

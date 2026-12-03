@@ -27,7 +27,7 @@ describe("lib/nav", () => {
   it("viewer sees only non-admin items; auditor sees only the audit log", () => {
     const viewer = visibleNavGroups("viewer").flatMap((g) => g.items.map((i) => i.href));
     expect(viewer).toEqual(
-      expect.arrayContaining(["/dashboard", "/live", "/grid", "/wall", "/playback", "/analytics", "/my-data"]),
+      expect.arrayContaining(["/dashboard", "/live", "/grid", "/wall", "/playback", "/cases", "/analytics", "/my-data"]),
     );
     // /privacy is the admin-only differential-privacy demo, not a GDPR page:
     // the self-service surface every role reaches is /my-data.
@@ -53,9 +53,9 @@ describe("lib/nav", () => {
       "workspace", "monitoring", "investigation", "admin", "ml", "resources",
     ]);
     expect(NAV_GROUPS[0].items.map((item) => item.href)).toEqual([
-      "/dashboard", "/live", "/playback", "/alerts", "/incidents", "/search", "/analytics",
+      "/dashboard", "/live", "/playback", "/alerts", "/incidents", "/cases", "/search", "/analytics",
     ]);
-    expect(allItems).toHaveLength(45);
+    expect(allItems).toHaveLength(46);
   });
 
   it("keeps the operator surfaces together and viewer-accessible", () => {

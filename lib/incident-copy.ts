@@ -29,6 +29,7 @@ const en = {
   exportHelp: "The encrypted ZIP includes masked clips and images, case metadata, access history, retention rules, and SHA-256 checksums.",
   encryptPackage: "Encrypt evidence package", passphrase: "Package passphrase", passphraseConfirm: "Confirm passphrase", passphraseHelp: "Use at least 12 characters. The passphrase is never stored; keep it separately from the encrypted .zip.enc file.", passphraseInvalid: "Passphrases must match and contain at least 12 characters.",
   eventRecording: "Recording evidence attached", eventHold: "Evidence hold changed", eventPackage: "Evidence package exported",
+  eventMemberAdded: "Case member added", eventMemberRemoved: "Case member removed", eventTierChanged: "Face tier changed",
   recordingAttachedOk: "Recording evidence attached.", holdUpdatedOk: "Evidence hold updated.", exportFailed: "Evidence package could not be created.",
 };
 type Copy = typeof en;
@@ -61,6 +62,7 @@ const mn: Copy = {
   exportHelp: "Шифрлэсэн ZIP-д масктай clip ба зураг, хэргийн мэдээлэл, хандалтын түүх, retention дүрэм, SHA-256 checksum орно.",
   encryptPackage: "Нотолгооны багцыг шифрлэх", passphrase: "Багцын нууц үг", passphraseConfirm: "Нууц үг давтах", passphraseHelp: "12-оос доошгүй тэмдэгт ашиглана. Нууц үг хадгалагдахгүй тул шифрлэсэн .zip.enc файлаас тусдаа хадгална уу.", passphraseInvalid: "Нууц үг ижил бөгөөд 12-оос доошгүй тэмдэгттэй байх ёстой.",
   eventRecording: "Бичлэгийн нотолгоо хавсаргасан", eventHold: "Хадгалалтын хамгаалалт өөрчилсөн", eventPackage: "Нотолгооны багц татсан",
+  eventMemberAdded: "Хэргийн гишүүн нэмсэн", eventMemberRemoved: "Хэргийн гишүүн хассан", eventTierChanged: "Нүүрний түвшин өөрчилсөн",
   recordingAttachedOk: "Бичлэгийн нотолгоог хавсаргалаа.", holdUpdatedOk: "Хадгалалтын хамгаалалтыг шинэчиллээ.", exportFailed: "Нотолгооны багц үүсгэж чадсангүй.",
 };
 
@@ -92,6 +94,7 @@ const kr: Copy = {
   exportHelp: "암호화된 ZIP에는 마스킹된 영상과 이미지, 사건 메타데이터, 접근 기록, 보존 정책, SHA-256 체크섬이 포함됩니다.",
   encryptPackage: "증거 패키지 암호화", passphrase: "패키지 암호", passphraseConfirm: "암호 확인", passphraseHelp: "12자 이상을 사용하세요. 암호는 저장되지 않으므로 암호화된 .zip.enc 파일과 별도로 보관하세요.", passphraseInvalid: "암호가 일치하고 12자 이상이어야 합니다.",
   eventRecording: "녹화 증거 첨부", eventHold: "증거 보존 보호 변경", eventPackage: "증거 패키지 내보냄",
+  eventMemberAdded: "사건 구성원 추가", eventMemberRemoved: "사건 구성원 제거", eventTierChanged: "얼굴 등급 변경",
   recordingAttachedOk: "녹화 증거를 첨부했습니다.", holdUpdatedOk: "증거 보존 보호를 변경했습니다.", exportFailed: "증거 패키지를 만들지 못했습니다.",
 };
 

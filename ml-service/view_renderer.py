@@ -25,9 +25,10 @@ This module exposes:
     the whole recording is then masked that way — the masked view is still
     served, never refused.
 
-  • ``abort_encoder`` / ``finish_encoder`` / ``verify_rendered_video`` —
-    the encoder-failure contract shared with ``reveal_job``: a render that
-    lost frames must raise, never return a short file as if it were whole.
+  • ``start_encoder`` / ``abort_encoder`` / ``finish_encoder`` /
+    ``verify_rendered_video`` — the encoder-failure contract shared with
+    ``reveal_job`` and ``level_view``: a render that lost frames must raise,
+    never return a short file as if it were whole.
 
   • ``sweep_view_cache`` — the bound on the derived-view cache (below).
 
@@ -316,6 +317,33 @@ def discard_partial(path: str) -> None:
         log.warning("could not remove partial render %s: %s", path, exc)
 
 
+def start_encoder(output_mp4: str, w: int, h: int, fps: float) -> subprocess.Popen:
+    """ffmpeg reading raw BGR frames on stdin → H.264 MP4 at ``output_mp4``.
+
+    Shared by the masked view / evidence clip and the privacy-level view
+    (``level_view``). Pair with ``abort_encoder`` / ``finish_encoder``."""
+    return subprocess.Popen(  # noqa: S603 — fixed argv, no shell
+        [
+            ffmpeg(), "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo",
+            "-pix_fmt", "bgr24",
+            "-s", f"{w}x{h}",
+            "-r", f"{fps:.2f}",
+            "-i", "-",
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "frag_keyframe+empty_moov+faststart",
+            # The endpoint writes an atomic cache sibling ending in .mp4.part.
+            # FFmpeg cannot infer the output container from that suffix.
+            "-f", "mp4",
+            output_mp4,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def render_blurred_view(
     input_mp4: str,
     output_mp4: str,
@@ -376,26 +404,7 @@ def _render(
     else:
         max_frames = None
 
-    encoder = subprocess.Popen(  # noqa: S603 — fixed argv, no shell
-        [
-            ffmpeg(), "-y",
-            "-f", "rawvideo", "-vcodec", "rawvideo",
-            "-pix_fmt", "bgr24",
-            "-s", f"{w}x{h}",
-            "-r", f"{fps:.2f}",
-            "-i", "-",
-            "-c:v", "libx264", "-preset", "veryfast",
-            "-pix_fmt", "yuv420p",
-            "-movflags", "frag_keyframe+empty_moov+faststart",
-            # The endpoint writes an atomic cache sibling ending in .mp4.part.
-            # FFmpeg cannot infer the output container from that suffix.
-            "-f", "mp4",
-            output_mp4,
-        ],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    encoder = start_encoder(output_mp4, w, h, fps)
 
     masker = FaceMasker(
         engine,

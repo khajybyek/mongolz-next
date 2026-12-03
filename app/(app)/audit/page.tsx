@@ -41,6 +41,8 @@ const ACTION_COLORS: Record<string, string> = {
   [READ_ACTIONS.ALERTS_EXPORTED]: "bg-accent-2/15 text-accent-2",
   [READ_ACTIONS.REVEAL_OUTPUT_DOWNLOADED]: "bg-warning/15 text-warning",
   [READ_ACTIONS.STREAM_DENIED]: "bg-danger/15 text-danger",
+  [READ_ACTIONS.LEVEL_VIEW]: "bg-accent-2/15 text-accent-2",
+  [READ_ACTIONS.LEVEL_VIEW_DENIED]: "bg-danger/15 text-danger",
 };
 
 interface SearchParams {
