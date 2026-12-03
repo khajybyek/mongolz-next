@@ -33,3 +33,4 @@ constraints that shaped each choice.
 | 0011 | [Prove the second factor at the data tier](0011-mfa-at-the-data-tier.md) | Accepted |
 | 0012 | [Privacy schedules can only tighten protection](0012-privacy-schedules-tightening-only.md) | Accepted |
 | 0013 | [Optional face-encrypted recording mode](0013-face-encrypted-recording-mode.md) | Withdrawn 2026-10-01 (owner decision; never used by a camera) |
+| 0014 | [Case-scoped privacy levels (P0–P3) for evidence playback](0014-case-scoped-privacy-levels.md) | Accepted |

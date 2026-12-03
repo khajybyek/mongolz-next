@@ -32,7 +32,7 @@ export type TableSpec = {
 export const BACKUP_TABLES: Record<string, TableSpec> = {
   profiles: {
     columns:
-      "id, email, full_name, role, totp_enabled, is_super_admin, reveal_level, username, created_at, updated_at",
+      "id, email, full_name, role, totp_enabled, is_super_admin, reveal_level, privacy_level, username, created_at, updated_at",
     note:
       "TOTP seeds, recovery-code hashes and passkeys are never exported — operators re-enrol 2FA after a restore. profiles.id references auth.users, which this artifact cannot recreate.",
   },
@@ -109,6 +109,8 @@ export const BACKUP_EXCLUDED_COLUMNS: Record<string, Record<string, string>> = {
   profiles: {
     totp_secret: "TOTP seed — auth material", // pragma: allowlist secret
     totp_recovery_codes: "recovery-code hashes — auth material",
+    is_privacy_officer:
+      "privacy-officer appointment (who may grant face access) — the operator re-appoints with SQL after a restore",
   },
   webhooks: {
     url: "Slack/Discord bearer URL — credential",
@@ -140,6 +142,8 @@ export const BACKUP_NOT_EXPORTED: Record<string, string> = {
   totp_used_codes: "TOTP replay cache — auth material",
   webauthn_challenges: "short-lived passkey challenges — auth material",
   webauthn_credentials: "passkeys — auth material; operators re-enrol",
+  incident_members:
+    "case membership grants (who sees which case's faces, with expiry) — the privacy officer re-grants after a restore; every grant is in audit_log and incident_events",
 };
 
 /**

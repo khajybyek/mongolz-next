@@ -806,18 +806,21 @@ export type Database = {
           added_by: string | null
           face_id: string
           incident_id: string
+          tier: number
         }
         Insert: {
           added_at?: string
           added_by?: string | null
           face_id: string
           incident_id: string
+          tier?: number
         }
         Update: {
           added_at?: string
           added_by?: string | null
           face_id?: string
           incident_id?: string
+          tier?: number
         }
         Relationships: [
           {
@@ -839,6 +842,52 @@ export type Database = {
             columns: ["incident_id"]
             isOneToOne: false
             referencedRelation: "incidents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      incident_members: {
+        Row: {
+          added_at: string
+          added_by: string | null
+          expires_at: string | null
+          incident_id: string
+          user_id: string
+        }
+        Insert: {
+          added_at?: string
+          added_by?: string | null
+          expires_at?: string | null
+          incident_id: string
+          user_id: string
+        }
+        Update: {
+          added_at?: string
+          added_by?: string | null
+          expires_at?: string | null
+          incident_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "incident_members_added_by_fkey"
+            columns: ["added_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "incident_members_incident_id_fkey"
+            columns: ["incident_id"]
+            isOneToOne: false
+            referencedRelation: "incidents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "incident_members_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
             referencedColumns: ["id"]
           },
         ]
@@ -1100,7 +1149,9 @@ export type Database = {
           email: string
           full_name: string | null
           id: string
+          is_privacy_officer: boolean
           is_super_admin: boolean
+          privacy_level: number
           reveal_level: number
           role: Database["public"]["Enums"]["user_role"]
           totp_enabled: boolean
@@ -1114,7 +1165,9 @@ export type Database = {
           email: string
           full_name?: string | null
           id: string
+          is_privacy_officer?: boolean
           is_super_admin?: boolean
+          privacy_level?: number
           reveal_level?: number
           role?: Database["public"]["Enums"]["user_role"]
           totp_enabled?: boolean
@@ -1128,7 +1181,9 @@ export type Database = {
           email?: string
           full_name?: string | null
           id?: string
+          is_privacy_officer?: boolean
           is_super_admin?: boolean
+          privacy_level?: number
           reveal_level?: number
           role?: Database["public"]["Enums"]["user_role"]
           totp_enabled?: boolean
@@ -2005,6 +2060,14 @@ export type Database = {
           time_in_video_sec: number
         }[]
       }
+      incident_scope_faces: {
+        Args: { p_incident: string; p_level: number }
+        Returns: {
+          embedding: string
+          face_id: string
+          tier: number
+        }[]
+      }
       insert_anomaly_alert: {
         Args: {
           p_baseline: number
@@ -2078,6 +2141,10 @@ export type Database = {
       release_incident_recording_hold: {
         Args: { p_actor: string; p_evidence_id: string }
         Returns: string
+      }
+      remove_incident_member: {
+        Args: { p_actor: string; p_incident: string; p_user: string }
+        Returns: boolean
       }
       retention_queue_health: { Args: never; Returns: Json }
       review_face: {
@@ -2160,9 +2227,31 @@ export type Database = {
           similarity: number
         }[]
       }
+      set_incident_face_tier: {
+        Args: {
+          p_actor: string
+          p_face: string
+          p_incident: string
+          p_tier: number
+        }
+        Returns: undefined
+      }
+      set_incident_member: {
+        Args: {
+          p_actor: string
+          p_expires_at: string | null
+          p_incident: string
+          p_user: string
+        }
+        Returns: undefined
+      }
       set_incident_recording_hold: {
         Args: { p_evidence_id: string; p_legal_hold: boolean }
         Returns: string
+      }
+      set_privacy_level: {
+        Args: { p_actor: string; p_level: number; p_user: string }
+        Returns: undefined
       }
       settle_retention_deletions: {
         Args: { p_error?: string; p_ids: string[]; p_lease_token: string }

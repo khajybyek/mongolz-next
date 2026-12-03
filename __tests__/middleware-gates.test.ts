@@ -104,3 +104,30 @@ describe("auditor allow-list", () => {
     }
   });
 });
+
+describe("/cases (privacy-level case evidence)", () => {
+  it.each(["/cases", `/cases/11111111-2222-4333-8444-555555555555`])("a viewer reaches %s", async (path) => {
+    mockUser = { id: "viewer-1" };
+    mockRole = "viewer";
+    const res = await updateSession(new NextRequest(`https://app.test${path}`));
+    expect(res.headers.get("location")).toBeNull();
+  });
+
+  it.each(["/cases", `/cases/11111111-2222-4333-8444-555555555555`])("an auditor is bounced from %s to /audit", async (path) => {
+    mockUser = { id: "auditor-1" };
+    mockRole = "auditor";
+    const res = await updateSession(new NextRequest(`https://app.test${path}`));
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/audit");
+  });
+
+  it("the evidence API is left to its handler (it refuses auditors itself)", async () => {
+    mockUser = { id: "auditor-1" };
+    mockRole = "auditor";
+    const res = await updateSession(
+      new NextRequest("https://app.test/api/cases/11111111-2222-4333-8444-555555555555/evidence/22222222-2222-4333-8444-555555555555/view"),
+    );
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.status).toBe(200);
+  });
+});

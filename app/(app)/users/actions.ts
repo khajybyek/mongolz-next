@@ -9,6 +9,7 @@ import { ensureFreshReauth } from "@/lib/auth/step-up";
 import { isRevealLevel } from "@/lib/reveal-authority";
 import { getT } from "@/lib/i18n/server";
 import { scheduleSecurityEvent } from "@/lib/notify";
+import { privacyRpcError, requirePrivacyOfficerStepUp } from "@/lib/privacy-officer";
 
 type ActionError = { error: string };
 type ActionOk = { ok: true };
@@ -583,5 +584,75 @@ export async function resetPasswordAction(formData: FormData): Promise<ActionErr
     `reset password for ${target?.email ?? parsed.data.user_id}`,
     ctx,
   );
+  return { ok: true };
+}
+
+const privacyLevelSchema = z.object({
+  user_id: z.guid(),
+  // P0 general … P3 court (lib/privacy-levels.ts). Not the reveal_level above:
+  // that one is the admin hash-chain authority; this one decides whose faces
+  // a case member sees in the case's evidence.
+  privacy_level: z.coerce.number().int().min(0).max(3),
+});
+
+/**
+ * A privacy officer (profiles.is_privacy_officer — a designation, not the
+ * admin role) sets another user's privacy level. Officer flag + fresh TOTP
+ * step-up (lib/privacy-officer.ts); the service-role RPC re-checks the flag
+ * with p_actor, refuses a self-target and writes the ledger row itself.
+ */
+export async function setPrivacyLevelAction(formData: FormData): Promise<ActionError | ActionOk> {
+  const parsed = privacyLevelSchema.safeParse({
+    user_id: formData.get("user_id"),
+    // "" must not coerce to 0 — an empty field is not a decision for P0.
+    privacy_level: optionalField(formData.get("privacy_level")),
+  });
+  const gate = await requirePrivacyOfficerStepUp(
+    parsed.success
+      ? `privacy level user=${parsed.data.user_id} level=P${parsed.data.privacy_level}`
+      : "privacy level (invalid input)",
+  );
+  if (!gate.ok && gate.error === "REAUTH_REQUIRED") return { error: "REAUTH_REQUIRED" };
+  const { t } = await getT();
+  if (!gate.ok) {
+    return { error: t(gate.error === "not_officer" ? "cases_err_not_officer" : "cases_err_unavailable") };
+  }
+  if (!parsed.success) return { error: t("users_err_privacy_level_range") };
+
+  // Nobody raises their own level — the database refuses it too.
+  if (parsed.data.user_id === gate.ctx.user.id) {
+    await auditDenied(
+      "USER_PRIVACY_LEVEL_DENIED",
+      `self-target refused (requested P${parsed.data.privacy_level})`,
+      gate.ctx,
+    );
+    return { error: t("users_err_privacy_level_self") };
+  }
+
+  const { error } = await createServiceClient().rpc("set_privacy_level", {
+    p_user: parsed.data.user_id,
+    p_level: parsed.data.privacy_level,
+    p_actor: gate.ctx.user.id,
+  });
+  if (error) {
+    const code = privacyRpcError(error);
+    return {
+      error: t(
+        code === "not_officer"
+          ? "cases_err_not_officer"
+          : code === "invalid"
+            ? "cases_err_invalid"
+            : "cases_err_unavailable",
+      ),
+    };
+  }
+
+  scheduleSecurityEvent({
+    action: "USER_PRIVACY_LEVEL",
+    actorId: gate.ctx.user.id,
+    actorEmail: gate.ctx.user.email,
+    detail: `user=${parsed.data.user_id} → P${parsed.data.privacy_level}`,
+  });
+  revalidatePath("/users");
   return { ok: true };
 }

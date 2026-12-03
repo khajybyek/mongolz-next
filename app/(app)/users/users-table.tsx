@@ -1,10 +1,16 @@
 "use client";
 
 import { Fragment, useRef, useState, useTransition } from "react";
-import { Shield, ShieldOff, KeyRound, Trash2, Loader2, AlertCircle, Check, Crown, Lock, Layers } from "lucide-react";
-import { changeRoleAction, deleteUserAction, resetPasswordAction, setRevealLevelAction } from "./actions";
+import { Shield, ShieldOff, KeyRound, Trash2, Loader2, AlertCircle, Check, Crown, Lock, Layers, Eye } from "lucide-react";
+import { changeRoleAction, deleteUserAction, resetPasswordAction, setPrivacyLevelAction, setRevealLevelAction } from "./actions";
 import { TotpPrompt } from "@/components/totp-prompt";
 import { useT } from "@/lib/i18n/client";
+import {
+  PRIVACY_LEVELS,
+  formatPrivacyLevel,
+  isPrivacyLevel,
+  privacyLevelLabelKey,
+} from "@/lib/privacy-levels";
 
 const REAUTH_REQUIRED = "REAUTH_REQUIRED";
 
@@ -16,6 +22,8 @@ interface User {
   totp_enabled: boolean;
   is_super_admin: boolean;
   reveal_level: number;
+  /** profiles.privacy_level (P0–P3); null when it could not be read. */
+  privacy_level: number | null;
   created_at: string;
 }
 
@@ -23,9 +31,19 @@ type PendingAction =
   | { kind: "role"; user: User; newRole: "admin" | "viewer" | "auditor" }
   | { kind: "delete"; user: User }
   | { kind: "reset"; user: User; password: string }
-  | { kind: "level"; user: User; level: number };
+  | { kind: "level"; user: User; level: number }
+  | { kind: "privacy"; user: User; level: number };
 
-export function UsersTable({ users, currentUserId }: { users: User[]; currentUserId: string }) {
+export function UsersTable({
+  users,
+  currentUserId,
+  canSetPrivacyLevel = false,
+}: {
+  users: User[];
+  currentUserId: string;
+  /** The signed-in user is a privacy officer: offer the P0–P3 control. */
+  canSetPrivacyLevel?: boolean;
+}) {
   const { t } = useT();
   // Reveal authority of the signed-in admin (ADR 0009): a LOWER number is
   // broader authority. The server is the boundary (see setRevealLevelAction);
@@ -41,6 +59,8 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
   const [newPassword, setNewPassword] = useState("");
   const [levelUserId, setLevelUserId] = useState<string | null>(null);
   const [levelValue, setLevelValue] = useState("0");
+  const [privacyUserId, setPrivacyUserId] = useState<string | null>(null);
+  const [privacyValue, setPrivacyValue] = useState("0");
   const [needsTotp, setNeedsTotp] = useState(false);
   const pendingActionRef = useRef<PendingAction | null>(null);
 
@@ -66,6 +86,10 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
         fd.append("user_id", action.user.id);
         fd.append("reveal_level", String(action.level));
         res = await setRevealLevelAction(fd);
+      } else if (action.kind === "privacy") {
+        fd.append("user_id", action.user.id);
+        fd.append("privacy_level", String(action.level));
+        res = await setPrivacyLevelAction(fd);
       } else {
         fd.append("user_id", action.user.id);
         fd.append("password", action.password);
@@ -91,6 +115,13 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
         } else if (action.kind === "level") {
           setLevelUserId(null);
           showFeedback(action.user.id, "ok", `Reveal level → ${action.level}`);
+        } else if (action.kind === "privacy") {
+          setPrivacyUserId(null);
+          showFeedback(
+            action.user.id,
+            "ok",
+            `${t("users_privacy_level")} → ${isPrivacyLevel(action.level) ? formatPrivacyLevel(action.level) : action.level}`,
+          );
         }
       }
     });
@@ -126,6 +157,15 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
     runPending({ kind: "reset", user, password: newPassword });
   }
 
+  function savePrivacyLevel(user: User) {
+    const n = Number(privacyValue);
+    if (!isPrivacyLevel(n)) {
+      showFeedback(user.id, "err", t("users_err_privacy_level_range"));
+      return;
+    }
+    runPending({ kind: "privacy", user, level: n });
+  }
+
   function saveLevel(user: User) {
     const n = Number(levelValue);
     if (!Number.isInteger(n) || n < 0 || n > 99) {
@@ -153,6 +193,7 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
               <th>{t("users_col_name")}</th>
               <th>{t("users_role")}</th>
               <th>{t("users_2fa")}</th>
+              <th title={t("users_privacy_level_hint")}>{t("users_privacy_level")}</th>
               <th>{t("users_col_created")}</th>
               <th className="text-right">{t("col_action")}</th>
             </tr>
@@ -213,9 +254,36 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
                         <span className="badge-muted">{t("users_2fa_off")}</span>
                       )}
                     </td>
+                    <td>
+                      {isPrivacyLevel(u.privacy_level) ? (
+                        <span
+                          className={`badge ${u.privacy_level === 0 ? "badge-muted" : "badge-info"}`}
+                          title={t(privacyLevelLabelKey(u.privacy_level))}
+                        >
+                          {formatPrivacyLevel(u.privacy_level)}
+                        </span>
+                      ) : (
+                        <span className="text-text-muted">—</span>
+                      )}
+                    </td>
                     <td className="text-xs">{u.created_at}</td>
                     <td>
                       <div className="flex items-center justify-end gap-1.5">
+                        {/* Auditors never view footage: a level would grant nothing. */}
+                        {canSetPrivacyLevel && !isSelf && u.role !== "auditor" && (
+                          <button
+                            disabled={pending && busyId === u.id}
+                            onClick={() => {
+                              setPrivacyUserId(u.id);
+                              setPrivacyValue(String(isPrivacyLevel(u.privacy_level) ? u.privacy_level : 0));
+                            }}
+                            title={t("users_privacy_level_set")}
+                            aria-label={`${t("users_privacy_level_set")} — ${u.email}`}
+                            className="btn-icon hover:text-accent"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {u.is_super_admin ? (
                           <span
                             className="inline-flex items-center gap-1 text-2xs text-text-muted"
@@ -287,7 +355,7 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
                   </tr>
                   {resetUserId === u.id && (
                     <tr className="bg-surface-elevated/40">
-                      <td colSpan={6} className="px-4 py-3">
+                      <td colSpan={7} className="px-4 py-3">
                         <div className="flex items-center gap-2">
                           <input
                             type="password"
@@ -318,9 +386,40 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
                       </td>
                     </tr>
                   )}
+                  {privacyUserId === u.id && (
+                    <tr className="bg-surface-elevated/40">
+                      <td colSpan={7} className="px-4 py-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs text-text-soft">{t("users_privacy_level_hint")}</span>
+                          <select
+                            value={privacyValue}
+                            onChange={(e) => setPrivacyValue(e.target.value)}
+                            aria-label={t("users_privacy_level")}
+                            className="select text-xs w-auto"
+                          >
+                            {PRIVACY_LEVELS.map((level) => (
+                              <option key={level} value={level}>
+                                {formatPrivacyLevel(level)} — {t(privacyLevelLabelKey(level))}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() => savePrivacyLevel(u)}
+                            disabled={pending && busyId === u.id}
+                            className="btn-primary btn-sm"
+                          >
+                            {t("save_btn")}
+                          </button>
+                          <button onClick={() => setPrivacyUserId(null)} className="btn-ghost btn-sm">
+                            {t("cancel_btn")}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                   {levelUserId === u.id && (
                     <tr className="bg-surface-elevated/40">
-                      <td colSpan={6} className="px-4 py-3">
+                      <td colSpan={7} className="px-4 py-3">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs text-text-soft">{t("users_reveal_level_hint")}</span>
                           <input
@@ -350,7 +449,7 @@ export function UsersTable({ users, currentUserId }: { users: User[]; currentUse
                   )}
                   {fb && (
                     <tr>
-                      <td colSpan={6} className="px-4 py-1.5">
+                      <td colSpan={7} className="px-4 py-1.5">
                         <div
                           className={`text-xs flex items-center gap-1.5 ${
                             fb.type === "ok" ? "text-success" : "text-danger"
