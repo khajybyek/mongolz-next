@@ -1852,6 +1852,14 @@ export type Database = {
       }
     }
     Functions: {
+      audit_chain_head: {
+        Args: never
+        Returns: {
+          created_at: string
+          id: number
+          row_hash: string
+        }[]
+      }
       alerts_daily_kst: {
         Args: { p_days?: number }
         Returns: {

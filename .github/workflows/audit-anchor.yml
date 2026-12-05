@@ -1,0 +1,94 @@
+name: Audit chain anchor
+
+# Daily external anchor for the audit hash chain (thesis review 1.4 / P5).
+# A database administrator can rewrite audit_log and recompute every later
+# row_hash, so verify_audit_chain() alone cannot prove history was not
+# edited. This job reads the chain head (newest id + row_hash, nothing else)
+# from the public GET /api/audit/head, gets an RFC 3161 timestamp for it from
+# FreeTSA, and records both as a comment on the "Audit chain anchors" issue,
+# where the database administrator cannot change them. A rewrite of any row at
+# or before an anchored id no longer matches the anchor
+# (docs/RUNBOOK.md, "Audit chain anchors").
+#
+# No secrets: the head endpoint is public and GITHUB_TOKEN writes the comment.
+
+on:
+  schedule:
+    - cron: "17 18 * * *" # 03:17 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: audit-anchor
+  cancel-in-progress: false
+
+jobs:
+  anchor:
+    name: Anchor the audit chain head
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the chain head
+        env:
+          HEAD_URL: https://aicctv.dev/api/audit/head
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 --retry-delay 5 --max-time 20 \
+            -A "mongolz-audit-anchor (GitHub Actions)" "$HEAD_URL" -o head.json
+          jq -e '(.id | type == "number") and (.row_hash | type == "string")' head.json > /dev/null
+          jq -cS '{id, row_hash, created_at}' head.json > anchor.json
+          cat anchor.json
+
+      - name: RFC 3161 timestamp (FreeTSA)
+        id: tsa
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          openssl ts -query -data anchor.json -sha256 -cert -no_nonce -out req.tsq
+          curl -fsS --max-time 30 -H 'Content-Type: application/timestamp-query' \
+            --data-binary @req.tsq https://freetsa.org/tsr -o resp.tsr
+          curl -fsS --max-time 30 https://freetsa.org/files/cacert.pem -o cacert.pem
+          curl -fsS --max-time 30 https://freetsa.org/files/tsa.crt -o tsa.crt
+          openssl ts -verify -in resp.tsr -queryfile req.tsq -CAfile cacert.pem -untrusted tsa.crt
+          openssl ts -reply -in resp.tsr -text | grep -i "time stamp"
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+
+      - name: Record the anchor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TSA_OK: ${{ steps.tsa.outputs.ok }}
+        run: |
+          set -euo pipefail
+          title="Audit chain anchors"
+          n=$(gh issue list --state all --limit 100 --json number,title \
+                --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -z "$n" ]; then
+            printf '%s\n' \
+              "Daily anchors of the MONGOLZ audit hash chain, written by .github/workflows/audit-anchor.yml." \
+              "" \
+              "Each comment holds the newest audit_log id and row_hash at that moment and, when available," \
+              "an RFC 3161 timestamp token from FreeTSA over exactly the JSON shown." \
+              "To check that history was not rewritten, compare an anchored row_hash with the database" \
+              "(docs/RUNBOOK.md, \"Audit chain anchors\"). Do not edit or delete these comments." > body.md
+            url=$(gh issue create --title "$title" --body-file body.md)
+            n="${url##*/}"
+          fi
+          {
+            echo '```json'
+            cat anchor.json
+            echo '```'
+            if [ "${TSA_OK:-}" = "1" ]; then
+              echo "RFC 3161 token (FreeTSA, SHA-256 over the JSON above, base64):"
+              echo '```'
+              base64 -w0 resp.tsr
+              echo
+              echo '```'
+            else
+              echo "RFC 3161 timestamp unavailable on this run; the comment time is the witness."
+            fi
+          } > comment.md
+          gh issue comment "$n" --body-file comment.md
