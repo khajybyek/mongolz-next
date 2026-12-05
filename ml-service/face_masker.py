@@ -114,6 +114,7 @@ class FaceMasker:
         max_side: int = 640,
         blind_tier: str = "vip",
         fail_closed: bool = False,
+        merge_iou: float = 0.4,
     ):
         self.engine = engine
         self.tier_for = tier_for
@@ -135,8 +136,18 @@ class FaceMasker:
         self.haar = cv2.CascadeClassifier(_HAAR_PATH)
         if self.haar.empty():
             log.warning("Haar cascade failed to load (%s)", _HAAR_PATH)
+        # Boxes overlapping more than this are one face in the cache. A reveal
+        # masker uses a higher value so a bystander's persisted box is not
+        # swallowed by the (exempt) target box when the two overlap.
+        self.merge_iou = merge_iou
         self.cache: list[CachedBox] = []
+        self.last_fresh: list[Box] = []
         self.frame_idx = 0
+        # Reveal-target tracking state (mask_reveal): the exempted boxes on the
+        # previous frame and the frames since the last identity match.
+        self._reveal_keep: list[Box] = []
+        self._reveal_owned: list[Box] = []
+        self._reveal_carry = 0
 
     # ── detection ──────────────────────────────────────────────
     def _detect_haar(self, frame: np.ndarray) -> list[tuple[Box, str]]:
@@ -252,18 +263,22 @@ class FaceMasker:
                 log.info("face detection recovered; resuming face masking")
         self._masking_unavailable = unavailable
         self.cache = [(b, ttl - 1, tier) for (b, ttl, tier) in self.cache if ttl > 1]
+        # Detections made on THIS frame (merged), kept for reveal-target
+        # tracking: only a face seen now may inherit a reveal exemption.
+        # Deduplicated at IoU 0.7 (Haar and InsightFace boxes of one face),
+        # not the cache's 0.4, so two people crossing stay two detections.
+        self.last_fresh = [
+            box for box, _t, _r in merge_overlapping([(bx, 1, t) for bx, t in new], iou_threshold=0.7)
+        ]
         for box, tier in new:
             self.cache.append((box, self.persist_frames, tier))
-        self.cache = merge_overlapping(self.cache)
+        self.cache = merge_overlapping(self.cache, self.merge_iou)
         return self.cache
 
     def mask(self, frame: np.ndarray, keep_boxes: Iterable[Box] = (), keep_iou: float = 0.3) -> np.ndarray:
         """Return a copy of ``frame`` with every cached face masked, except
         faces overlapping a ``keep_boxes`` entry (reveal targets). In
         ``fail_closed`` mode an unavailable detector blacks out the full frame."""
-        # Local import: recording_pipeline imports this module too.
-        from recording_pipeline import _cubist_anonymize
-
         try:
             boxes = self.step(frame)
         except Exception:  # noqa: BLE001 — no raw frame may leave a strict masking path
@@ -271,15 +286,106 @@ class FaceMasker:
                 raise
             log.exception("face masking failed; masking the full frame")
             return np.zeros_like(frame)
+        return self._render(frame, boxes, list(keep_boxes), keep_iou)
+
+    def resolve_reveal_keep(self, candidates: Iterable[Box], keep_iou: float = 0.3) -> list[Box]:
+        """Map reveal-target boxes onto THIS frame's faces, failing closed.
+
+        Call after ``step``. A candidate survives only when exactly one face
+        detected on this frame overlaps it; the surviving box is that fresh
+        detection, so the exemption moves with the target and never stays
+        behind at a place the target left. Two faces near the target (people
+        crossing) or none (the detector lost it) drop the exemption for the
+        frame: the target is masked too, but no bystander is shown.
+        """
+        out: list[Box] = []
+        for kb in candidates:
+            fresh = [b for b in self.last_fresh if iou(b, kb) > keep_iou]
+            if len(fresh) == 1:
+                out.append(fresh[0])
+        return out
+
+    def mask_reveal(
+        self,
+        frame: np.ndarray,
+        matched: Iterable[Box] | None,
+        *,
+        keep_iou: float = 0.3,
+        max_carry: int | None = None,
+    ) -> np.ndarray:
+        """Masking for a reveal render.
+
+        ``matched`` is the list of target boxes from an identity (ArcFace)
+        match made on this frame, ``[]`` when nothing may be revealed (out of
+        scope, privacy mode), or ``None`` on a frame without a match. On a
+        ``None`` frame the previous frame's exemptions are carried only through
+        ``resolve_reveal_keep`` and for at most ``max_carry`` frames (default:
+        the InsightFace cadence) since the last match. A bystander is
+        therefore never unmasked by a box matched on an earlier frame, which
+        the previous "reuse the last match for 10 frames" loop allowed.
+        """
+        try:
+            boxes = self.step(frame)
+        except Exception:  # noqa: BLE001 — no raw frame may leave a strict masking path
+            if not self.fail_closed:
+                raise
+            log.exception("face masking failed; masking the full frame")
+            self._reveal_keep, self._reveal_carry = [], 0
+            return np.zeros_like(frame)
+        limit = self.insight_every_n if max_carry is None else max(0, max_carry)
+        if matched is not None:
+            candidates = list(matched)
+            self._reveal_carry = 0
+        else:
+            self._reveal_carry += 1
+            candidates = self._reveal_keep if self._reveal_carry <= limit else []
+        keep = self.resolve_reveal_keep(candidates, keep_iou)
+        self._reveal_keep = keep
+        return self._render(frame, boxes, keep, keep_iou, exclusive=True)
+
+    def _render(
+        self,
+        frame: np.ndarray,
+        boxes: list[CachedBox],
+        keep: list[Box],
+        keep_iou: float,
+        *,
+        exclusive: bool = False,
+    ) -> np.ndarray:
+        """Mask every cached box except those exempted by ``keep``.
+
+        ``exclusive`` (reveal): a cached box is exempt only when it is the
+        target's own — this frame's detection of it, or a persisted box that
+        was exempt on the previous frame — and no other face detected on this
+        frame overlaps it as much. A persisted bystander box that touches the
+        target therefore stays masked (it may cover part of the target —
+        fail closed).
+        """
+        # Local import: recording_pipeline imports this module too.
+        from recording_pipeline import _cubist_anonymize
+
         if self.fail_closed and self._masking_unavailable:
             return np.zeros_like(frame)
         if not boxes:
             return frame
-        keep = list(keep_boxes)
         h, w = frame.shape[:2]
         out = frame.copy()
-        for (x1, y1, x2, y2), _ttl, tier in boxes:
-            if keep and any(iou((x1, y1, x2, y2), kb) > keep_iou for kb in keep):
+        exempt: set[int] = set()
+        if keep and exclusive:
+            others = [f for f in self.last_fresh if all(iou(f, kb) <= keep_iou for kb in keep)]
+            owned = self._reveal_owned
+            for idx, (b, _t, _r) in enumerate(boxes):
+                k = max((iou(b, kb) for kb in keep), default=0.0)
+                own = k > 0.7 or (k > keep_iou and any(iou(b, o) > 0.9 for o in owned))
+                if own and all(iou(b, f) < k for f in others):
+                    exempt.add(idx)
+        if exclusive:
+            self._reveal_owned = [boxes[i][0] for i in exempt]
+        for idx, ((x1, y1, x2, y2), _ttl, tier) in enumerate(boxes):
+            if exclusive:
+                if idx in exempt:
+                    continue
+            elif keep and any(iou((x1, y1, x2, y2), kb) > keep_iou for kb in keep):
                 continue
             bw, bh = x2 - x1, y2 - y1
             pad_x = int(bw * self.pad_ratio)

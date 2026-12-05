@@ -1028,6 +1028,40 @@ super-admin-only admin creation, server-written push subscriptions,
    routes are admin-only), so they cannot disable TOTP or enrol a passkey themselves;
    an admin resets them. Unchanged by this pass.
 
+## 5b. Audit chain anchors (external witness)
+
+`verify_audit_chain()` proves the chain is internally consistent, not that it
+was never rewritten: anyone with database-administrator rights can edit a row
+and recompute every later `row_hash`. Since 2026-12-05 the chain head is
+anchored outside the database once a day.
+
+- `GET /api/audit/head` (public) returns the newest `audit_log` row's `id`,
+  `row_hash` and `created_at` only (`public.audit_chain_head()`, service role).
+- `.github/workflows/audit-anchor.yml` (03:17 KST, also runnable by hand) writes
+  that JSON, plus an RFC 3161 token from FreeTSA when the TSA answers, as a
+  comment on the GitHub issue **"Audit chain anchors"**. The database
+  administrator cannot edit those comments.
+
+**Check that history was not rewritten** — for any anchored `{id, row_hash}`:
+
+```bash
+supabase db query --linked "select id, row_hash from public.audit_log where id = <id>"
+```
+
+The `row_hash` must be identical. A different value means a row at or before
+`<id>` was changed after the anchor was taken; run `verify_audit_chain()` and
+treat it as an incident (§2). To check the TSA token, save the JSON line from
+the comment as `anchor.json` (one line, followed by a newline, exactly as
+shown) and the base64 token as `resp.tsr`, then:
+
+```bash
+openssl ts -verify -data anchor.json -in resp.tsr -CAfile cacert.pem -untrusted tsa.crt
+```
+
+(`cacert.pem` and `tsa.crt` from https://freetsa.org/files/.) Limits: rows
+written after the newest anchor are not yet covered (up to one day), and the
+anchor shows *that* history changed, not what it was before.
+
 ## 6. Contacts (capstone scope)
 
 | Role | Contact |
