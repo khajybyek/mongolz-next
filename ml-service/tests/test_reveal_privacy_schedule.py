@@ -361,14 +361,18 @@ class CollectingEncoder:
 
 @pytest.fixture
 def render_rig(tmp_path, monkeypatch):
-    """A 30-frame clip, a collecting encoder, Haar off (the engine's box is
-    the only face), and a record of what each frame went through."""
+    """A 30-frame clip, a collecting encoder, a Haar pass that finds the
+    engine's face on every frame (a frontal face, as Haar would), and a
+    record of what each frame went through."""
     src = str(tmp_path / "in.mp4")
     _make_clip(src, frames=30, fps=FPS)
     encoder = CollectingEncoder()
     monkeypatch.setattr(reveal_job.subprocess, "Popen", Mock(return_value=encoder))
     monkeypatch.setattr(reveal_job, "verify_rendered_video", lambda *a, **k: None)
-    monkeypatch.setattr(face_masker.FaceMasker, "_detect_haar", lambda self, frame: [])
+    monkeypatch.setattr(
+        face_masker.FaceMasker, "_detect_haar",
+        lambda self, frame: [(FACE, "standard" if self.embeddings_allowed else self.blind_tier)],
+    )
     engine = FaceBoxEngine()
     proc = RevealProcessor(engine, SimpleNamespace(client=Mock()))
     record = SimpleNamespace(matches=0, frames=[])
@@ -381,7 +385,11 @@ def render_rig(tmp_path, monkeypatch):
         return real_find(frame, targets, threshold)
 
     def blur(frame, keep, *, identify=True):
-        record.frames.append({"keep": list(keep), "identify": identify, "engine_calls": len(engine.calls)})
+        record.frames.append({
+            "keep": None if keep is None else list(keep),
+            "identify": identify,
+            "engine_calls": len(engine.calls),
+        })
         return real_blur(frame, keep, identify=identify)
 
     proc._find_target_boxes = find
@@ -421,12 +429,14 @@ def test_protected_frames_skip_matching_and_stay_masked(render_rig, caplog):
 
     frames = render_rig.record.frames
     assert len(frames) == 30
-    # Matching ran on frames 0 and 10 only — never on a protected frame.
-    assert render_rig.record.matches == 2
+    # Matching ran on frames 0, 4, 9 and 14 only — never on a protected frame.
+    assert render_rig.record.matches == 4
     for i, f in enumerate(frames):
         protected = i >= 15
         assert f["identify"] is (not protected), i
-        assert (f["keep"] == []) is protected, i  # boxes from frame 10 are not carried over
+        # A protected frame passes "nothing may be revealed" ([]); a frame
+        # before it either carries a fresh match or None (carry the tracked box).
+        assert (f["keep"] == []) is protected, i
     # No recognition model ran from the first protected frame on; the masker
     # placed its boxes with the detector alone.
     calls_after = render_rig.engine.calls[frames[15]["engine_calls"]:]
@@ -444,18 +454,25 @@ def test_protected_frames_skip_matching_and_stay_masked(render_rig, caplog):
 
 
 def test_matching_resumes_on_the_first_standard_frame(render_rig):
-    # Frames 3..7 protected; frame 8 re-matches instead of waiting for frame 10.
+    # Frames 3..7 protected; frame 8 re-matches instead of waiting for frame 9.
     render_rig.run(ProtectedTimeline(intervals=((0.19, 0.5),)))
     frames = render_rig.record.frames
-    assert render_rig.record.matches == 4  # frames 0, 8, 10, 20
+    assert render_rig.record.matches == 7  # frames 0, 8, 9, 14, 19, 24, 29
     assert [i for i, f in enumerate(frames) if not f["identify"]] == [3, 4, 5, 6, 7]
-    assert all(f["keep"] for i, f in enumerate(frames) if i not in (3, 4, 5, 6, 7))
+    assert frames[8]["keep"]  # the re-match found the target
+    # Pixels: revealed on every standard frame, masked on every protected one.
+    source = render_rig.decoded_input()
+    h, w = source[0].shape[:2]
+    out = [np.frombuffer(b, np.uint8).reshape(h, w, 3) for b in render_rig.encoder.frames]
+    for i in range(30):
+        same = np.array_equal(_face_region(out[i]), _face_region(source[i]))
+        assert same is (i not in (3, 4, 5, 6, 7)), i
 
 
 def test_without_protection_nothing_changes(render_rig):
     render_rig.run(None)
-    assert render_rig.record.matches == 3  # frames 0, 10, 20 — the legacy cadence
-    assert all(f["identify"] and f["keep"] for f in render_rig.record.frames)
+    assert render_rig.record.matches == 7  # frames 0, 4, 9, …, 29 — the masker's InsightFace cadence
+    assert all(f["identify"] and f["keep"] != [] for f in render_rig.record.frames)
 
 
 def test_render_that_reveals_nothing_is_refused(render_rig, tmp_path):
