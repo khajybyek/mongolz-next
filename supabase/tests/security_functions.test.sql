@@ -10,12 +10,14 @@
 begin;
 
 -- ---------------------------------------------------------------------------
--- Fixtures: a TOTP admin, a non-TOTP admin, a viewer, a second viewer, a
--- super admin, a camera and a face.
+-- Fixtures: a TOTP admin (with a session bound in private.mfa_sessions, as
+-- the app binds every session it mints after the second factor), a non-TOTP
+-- admin, a viewer, a second viewer, a super admin, a camera and a face.
 -- ---------------------------------------------------------------------------
 do $$
 declare
   totp_admin uuid := gen_random_uuid();
+  totp_session uuid := gen_random_uuid();
   plain_admin uuid := gen_random_uuid();
   viewer uuid := gen_random_uuid();
   other_viewer uuid := gen_random_uuid();
@@ -42,6 +44,10 @@ begin
   update public.profiles set role='admin', totp_enabled=true where id=totp_admin;
   update public.profiles set role='admin', totp_enabled=false where id=plain_admin;
   update public.profiles set role='viewer', totp_enabled=false where id in (viewer,other_viewer);
+  -- Since 20261207110000 mfa_ok() refuses a TOTP profile's end-user token
+  -- that carries no bound session_id, so the TOTP admin gets a real one.
+  insert into auth.sessions(id,user_id,created_at,updated_at) values (totp_session,totp_admin,now(),now());
+  insert into private.mfa_sessions(session_id,user_id,method) values (totp_session,totp_admin,'totp');
 
   -- At most one super admin can exist (partial unique index). Reuse the one a
   -- developer database may already hold; otherwise create one as the owner.
@@ -63,6 +69,7 @@ begin
             array_fill(1::real, array[512])::extensions.vector,camera);
 
   perform set_config('mongolz_test.totp_admin', totp_admin::text, true);
+  perform set_config('mongolz_test.totp_session', totp_session::text, true);
   perform set_config('mongolz_test.plain_admin', plain_admin::text, true);
   perform set_config('mongolz_test.viewer', viewer::text, true);
   perform set_config('mongolz_test.other_viewer', other_viewer::text, true);
@@ -78,6 +85,7 @@ $$;
 do $$
 declare
   totp_admin text := current_setting('mongolz_test.totp_admin');
+  totp_session text := current_setting('mongolz_test.totp_session');
   plain_admin text := current_setting('mongolz_test.plain_admin');
   viewer text := current_setting('mongolz_test.viewer');
 begin
@@ -95,14 +103,21 @@ begin
   if private.mfa_ok() then raise exception 'mfa_ok accepted a string-form password-only amr'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object(
-    'sub',totp_admin,'role','authenticated',
+    'sub',totp_admin,'role','authenticated','session_id',totp_session,
     'amr',jsonb_build_array(jsonb_build_object('method','otp','timestamp',1)))::text, true);
   if not private.mfa_ok() then raise exception 'mfa_ok refused an otp session for a TOTP profile'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object(
-    'sub',totp_admin,'role','authenticated',
+    'sub',totp_admin,'role','authenticated','session_id',totp_session,
     'amr',jsonb_build_array(jsonb_build_object('method','password'),jsonb_build_object('method','totp')))::text, true);
   if not private.mfa_ok() then raise exception 'mfa_ok refused a password+totp session'; end if;
+
+  -- Fail closed (20261207110000): the same otp token without a session_id
+  -- claim proves no bound session and is refused (it used to pass).
+  perform set_config('request.jwt.claims', jsonb_build_object(
+    'sub',totp_admin,'role','authenticated',
+    'amr',jsonb_build_array(jsonb_build_object('method','otp','timestamp',1)))::text, true);
+  if private.mfa_ok() then raise exception 'mfa_ok accepted a TOTP token without a session_id claim'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',plain_admin,'role','authenticated',
@@ -131,17 +146,18 @@ begin
 end;
 $$;
 
--- End to end: the same admin reads the face through RLS with an otp session
--- and sees nothing with a password-only session.
+-- End to end: the same admin reads the face through RLS with a bound otp
+-- session and sees nothing with a password-only session.
 do $$
 declare
   totp_admin text := current_setting('mongolz_test.totp_admin');
+  totp_session text := current_setting('mongolz_test.totp_session');
   face uuid := current_setting('mongolz_test.face')::uuid;
   seen_otp bigint;
   seen_password bigint;
 begin
   perform set_config('request.jwt.claims', jsonb_build_object(
-    'sub',totp_admin,'role','authenticated',
+    'sub',totp_admin,'role','authenticated','session_id',totp_session,
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
   set local role authenticated;
   select count(*) into seen_otp from public.faces where id = face;
