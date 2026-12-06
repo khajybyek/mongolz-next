@@ -489,9 +489,9 @@ export const T = {
   // ── Faces ──
   faces_title: { mn: "Илрүүлсэн царайнууд", en: "Detected faces", kr: "감지된 얼굴" },
   faces_subtitle: {
-    mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент.",
-    en: "Gallery of every detection. Latest 60 items.",
-    kr: "전체 감지 갤러리. 최근 60개.",
+    mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент. Зургууд пикселжсэн — нүүрийг зөвхөн батлагдсан reveal-ээр харна.",
+    en: "Gallery of every detection. Latest 60 items. Thumbnails are pixelated — faces are only shown through an approved reveal.",
+    kr: "전체 감지 갤러리. 최근 60개. 썸네일은 픽셀화되어 있으며 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다.",
   },
 
   // ── Search ──
@@ -1708,6 +1708,11 @@ export const T = {
     en: "Above your reveal level — locked",
     kr: "권한 수준 초과 — 잠김",
   },
+  face_masked_hint: {
+    mn: "Пикселжүүлсэн зураг — нүүрийг зөвхөн батлагдсан reveal-ээр харна",
+    en: "Pixelated preview — the face is only shown through an approved reveal",
+    kr: "픽셀화된 미리보기 — 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다",
+  },
 
   // ── Human review queue (/review) ──
   review_title: { mn: "Хүний хяналт", en: "Human Review", kr: "수동 검토" },
@@ -1768,6 +1773,11 @@ export const T = {
   approvals_already_decided: { mn: "Энэ хүсэлтийг өөр админ аль хэдийн шийдсэн байна.", en: "This request was already decided by another admin.", kr: "이 요청은 이미 다른 관리자가 처리했습니다." },
   approvals_self: { mn: "Өөрийн хүсэлтийг өөрөө зөвшөөрөх боломжгүй. Бусад admin шийднэ.", en: "You cannot approve your own request. Another admin must decide.", kr: "본인 요청은 본인이 승인할 수 없습니다. 다른 관리자가 결정합니다." },
   approvals_ml_failed: { mn: "Батлагдсан ч ML service-ийг эхлүүлж чадсангүй", en: "Approved, but the ML service could not be started", kr: "승인되었지만 ML 서비스를 시작하지 못했습니다" },
+  approvals_audit_unavailable: {
+    mn: "Audit log-д бичиж чадсангүй — зөвшөөрөл хийгдээгүй. Дахин оролдоно уу.",
+    en: "The audit log could not be written — nothing was approved. Try again.",
+    kr: "감사 로그를 기록하지 못해 승인되지 않았습니다. 다시 시도하세요.",
+  },
   suspect_add_missing: { mn: "Нэр болон зураг заавал", en: "Name and photo are required", kr: "이름과 사진은 필수입니다" },
   suspect_add_ml_failed: { mn: "ML service-с embedding авсангүй", en: "Could not get an embedding from the ML service", kr: "ML 서비스에서 임베딩을 가져오지 못했습니다" },
   suspect_add_failed: { mn: "Сэжигтэн нэмэхэд алдаа гарлаа", en: "Could not add the suspect", kr: "용의자를 추가하지 못했습니다" },

@@ -9,10 +9,13 @@
  *   faces / revealed  — service-role client only (the /api gateways check
  *                       authority and write an audit row). A restrictive
  *                       policy fences both buckets off from `authenticated`.
+ *   alert-screenshots — no user-scoped access since 20261206110000 (a
+ *                       restrictive fence; anything stored there is an
+ *                       unmasked frame and nothing in the app reads it).
  *   recordings        — user-scoped SELECT is allowed, but only for the baked
  *                       playback artifact (`recordings.storage_path`).
- *   suspects,
- *   alert-screenshots — user-scoped, admin-gated pages.
+ *   suspects          — user-scoped, admin-gated pages (enrolment photos the
+ *                       admins supplied themselves; not masked).
  *
  * These tests are a change-detector, not a proof: they fail when someone adds
  * a storage call site the policies do not cover (the feature would break in
@@ -34,7 +37,7 @@ const MIGRATIONS_DIR = path.join(ROOT, "supabase", "migrations");
 const POLICY_MIGRATION = "20260908111000_storage_bucket_policies.sql";
 
 /** Buckets that still have a policy for the `authenticated` role. */
-const USER_SCOPED_BUCKETS = new Set(["recordings", "suspects", "alert-screenshots"]);
+const USER_SCOPED_BUCKETS = new Set(["recordings", "suspects"]);
 
 /**
  * Every `<client>.storage.from(<bucket>)` in shipped code, as
@@ -49,7 +52,6 @@ const EXPECTED_SITES = [
   "app/(app)/playback/[id]/page.tsx::supabase::recordings",
   "app/(app)/suspects/page.tsx::supabase::suspects",
   "app/(app)/suspects/[id]/page.tsx::supabase::suspects",
-  "app/(app)/suspects/[id]/page.tsx::supabase::alert-screenshots",
   "app/(app)/suspects/actions.ts::supabase::suspects",
   // service-role gateways (authority checked in the route, audit row written)
   "app/api/faces/[id]/secure-crop/route.ts::svc::faces",
@@ -192,6 +194,13 @@ describe("storage.objects policy migrations", () => {
     const body = stripSqlComments(sql).toLowerCase();
     expect(body).toContain('drop policy if exists "storage: admin all-buckets all"');
     expect(body).toMatch(/as restrictive for all[\s\S]*bucket_id <> 'faces'/);
+  });
+
+  it("fences alert-screenshots off from user tokens (unmasked frames)", () => {
+    const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, "20261206110000_alert_screenshots_gateway_only.sql"), "utf8");
+    const body = stripSqlComments(sql).toLowerCase();
+    expect(body).toContain('drop policy if exists "storage: admin read alert screenshots"');
+    expect(body).toMatch(/as restrictive for all to anon, authenticated[\s\S]*bucket_id <> 'alert-screenshots'/);
   });
 
   it("has no later migration that re-opens a bucket", () => {

@@ -192,6 +192,7 @@ jest.mock("@/lib/supabase/server", () => ({
 }));
 
 import { READ_ACTIONS, resetAccessThrottle } from "@/lib/audit";
+import sharp from "sharp";
 
 /**
  * Route modules read `NEXT_PUBLIC_ML_SERVICE_URL` / `ML_SERVICE_TOKEN` at
@@ -270,6 +271,14 @@ const call = {
 
 describe("read-access ledger", () => {
   const realFetch = global.fetch;
+  // The crop route pixelates before it answers (lib/face-crop-mask.ts), so
+  // its sources must be real images; every other upstream keeps [1, 2, 3].
+  let cropJpeg: Uint8Array;
+  beforeAll(async () => {
+    cropJpeg = new Uint8Array(
+      await sharp({ create: { width: 32, height: 32, channels: 3, background: "#808080" } }).jpeg().toBuffer(),
+    );
+  });
 
   beforeEach(() => {
     audited.length = 0;
@@ -278,7 +287,7 @@ describe("read-access ledger", () => {
     state.role = "admin";
     state.level = 0;
     state.face = { image_path: "cam/face.jpg", crop_sealed: true };
-    state.storageBytes = new Uint8Array([0xff, 0xd8]);
+    state.storageBytes = cropJpeg;
     state.rec = { id: REC, has_original: true };
     state.camera = { id: CAM, enabled: true };
     state.canSee = true;
@@ -292,7 +301,9 @@ describe("read-access ledger", () => {
     state.ledgerHits = 0;
     process.env.NEXT_PUBLIC_ML_SERVICE_URL = "https://ml.test";
     process.env.ML_SERVICE_TOKEN = "tok";
-    global.fetch = jest.fn(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 })) as unknown as typeof fetch;
+    global.fetch = jest.fn(async (url: string | URL) =>
+      new Response((String(url).includes("/secure-crop") ? cropJpeg : new Uint8Array([1, 2, 3])) as BlobPart, { status: 200 }),
+    ) as unknown as typeof fetch;
   });
 
   afterAll(() => {

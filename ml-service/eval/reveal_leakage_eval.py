@@ -7,18 +7,33 @@ plain background. Ground-truth face boxes are known for every frame, so we can
 count, per method:
 
 * bystander leakage — bystander face-frames whose face region is left
-  (mostly) unmasked; the invariant is "no worse than normal playback";
+  (partly) unmasked; the invariant is "no worse than normal playback";
 * target visibility — target face-frames that are actually revealed.
+
+A face-frame counts as "shown" at two thresholds: >= 50 % of its visible
+pixels untouched (the original criterion) and the stricter >= 20 %. Every
+rate is reported with a 95 % Wilson score interval (face-frames within a clip
+are correlated, so treat the interval as optimistic).
 
 Methods compared on identical clips, with the production detector
 (InsightFace buffalo_l, det_size 320) and the production masker settings:
 
-* ``playback``      — normal masked playback (FaceMasker.mask, no exemption);
+* ``live_pipeline`` — the recording / live-capture masker (FaceMasker.mask,
+  no exemption) with the pipeline's settings (recording_pipeline constants).
+  Reported as ``playback`` before 2026-12-06; renamed because stored
+  recordings are NOT played back through these settings;
+* ``playback_view`` — what an operator actually sees when a stored recording
+  is played back: the on-demand view renderer's masker, built exactly as
+  ``view_renderer.render_blurred_view`` builds it (Haar scale 1.05,
+  minNeighbors 3, minSize 24, pad 0.35, every other setting — including
+  merge IoU 0.4 — at the FaceMasker default);
 * ``reveal_legacy`` — the reveal loop before the fix: identity match every
-  10th frame, boxes reused in between, any cached box overlapping them exempt;
+  10th frame, boxes reused in between, any cached box overlapping them exempt.
+  Kept exactly as it was run, including its merge IoU of 0.4 (the fixed loop
+  uses 0.7);
 * ``reveal_fixed``  — the current loop: identity match on the masker's
   InsightFace frames (every 5th), exemption carried only through this frame's
-  detections (FaceMasker.mask_reveal), dropped on any ambiguity.
+  detections (FaceMasker.mask_reveal), dropped on any ambiguity; merge IoU 0.7.
 
 Scenarios: ``cross`` (the two walk towards and past each other on one line)
 and ``takeover`` (the bystander walks into the place the target just left).
@@ -32,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 import time
@@ -51,10 +67,35 @@ from recording_pipeline import (  # noqa: E402
     INSIGHTFACE_BLUR_EVERY_N,
     INSIGHTFACE_MIN_CONFIDENCE,
 )
+from view_renderer import (  # noqa: E402
+    _HAAR_MIN_NEIGHBORS as VIEW_HAAR_MIN_NEIGHBORS,
+    _HAAR_MIN_SIZE as VIEW_HAAR_MIN_SIZE,
+    _HAAR_SCALE as VIEW_HAAR_SCALE,
+    _PAD_RATIO as VIEW_PAD_RATIO,
+)
 
 W, H, FACE, FRAMES = 960, 540, 150, 60
 THRESHOLD = 0.45
 SHOWN = 0.5  # a face-frame counts as shown when >= 50 % of its pixels are untouched
+SHOWN_STRICT = 0.2  # stricter: >= 20 % of its visible pixels untouched
+SHOWN_LEVELS = {"shown_ge_50": SHOWN, "shown_ge_20": SHOWN_STRICT}
+WILSON_Z = 1.959963984540054  # two-sided 95 %
+METHODS = ("live_pipeline", "playback_view", "reveal_legacy", "reveal_fixed")
+
+
+def wilson_interval(k: int, n: int, z: float = WILSON_Z) -> list[float] | None:
+    """95 % Wilson score interval for k successes in n trials (None when n = 0)."""
+    if n <= 0:
+        return None
+    p = k / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return [round(max(0.0, centre - half), 4), round(min(1.0, centre + half), 4)]
+
+
+def _rate(k: int, n: int) -> dict:
+    return {"count": k, "rate": round(k / n, 4) if n else None, "wilson95": wilson_interval(k, n)}
 
 
 def _face(path: Path) -> np.ndarray:
@@ -140,18 +181,29 @@ def _reveal_masker(engine, *, fixed: bool) -> FaceMasker:
                       pad_ratio=0.35, fail_closed=True, merge_iou=0.7 if fixed else 0.4)
 
 
-def _playback_masker(engine) -> FaceMasker:
-    # Same settings as the recording pipeline / on-demand view.
+def _live_pipeline_masker(engine) -> FaceMasker:
+    # Same settings as the recording pipeline's live masker.
     return FaceMasker(engine, haar_scale=HAAR_SCALE_FACTOR, haar_neighbors=HAAR_MIN_NEIGHBORS,
                       haar_min_size=HAAR_MIN_SIZE, insight_every_n=INSIGHTFACE_BLUR_EVERY_N,
                       insight_min_confidence=INSIGHTFACE_MIN_CONFIDENCE,
                       persist_frames=BLUR_PERSIST_FRAMES, pad_ratio=BLUR_PAD_RATIO, fail_closed=True)
 
 
+def _playback_view_masker(engine) -> FaceMasker:
+    # Exactly as view_renderer.render_blurred_view builds it: only these five
+    # arguments; insight cadence, confidence, persistence, max side and merge
+    # IoU stay at the FaceMasker defaults.
+    return FaceMasker(engine, haar_scale=VIEW_HAAR_SCALE, haar_neighbors=VIEW_HAAR_MIN_NEIGHBORS,
+                      haar_min_size=VIEW_HAAR_MIN_SIZE, pad_ratio=VIEW_PAD_RATIO, fail_closed=True)
+
+
 def run_method(method: str, engine, match: _Matcher, frames):
     outs, t0 = [], time.perf_counter()
-    if method == "playback":
-        m = _playback_masker(engine)
+    if method == "live_pipeline":
+        m = _live_pipeline_masker(engine)
+        outs = [m.mask(f) for f in frames]
+    elif method == "playback_view":
+        m = _playback_view_masker(engine)
         outs = [m.mask(f) for f in frames]
     elif method == "reveal_legacy":
         m, keep = _reveal_masker(engine, fixed=False), []
@@ -159,11 +211,13 @@ def run_method(method: str, engine, match: _Matcher, frames):
             if i % 10 == 0:
                 keep = match(f)
             outs.append(m.mask(f, keep))
-    else:
+    elif method == "reveal_fixed":
         m = _reveal_masker(engine, fixed=True)
         for i, f in enumerate(frames):
             matched = match(f) if (i == 0 or (i + 1) % 5 == 0) else None
             outs.append(m.mask_reveal(f, matched))
+    else:
+        raise ValueError(f"unknown method {method!r}")
     return outs, (time.perf_counter() - t0) / len(frames)
 
 
@@ -180,9 +234,10 @@ def main() -> int:
     from face_engine import FaceEngine
     engine = FaceEngine()
 
-    methods = ("playback", "reveal_legacy", "reveal_fixed")
-    agg = {s: {m: {"bystander_shown": 0, "bystander_frames": 0, "target_shown": 0,
-                   "target_frames": 0, "sec_per_frame": []} for m in methods}
+    methods = METHODS
+    agg = {s: {m: {"bystander_frames": 0, "target_frames": 0, "sec_per_frame": [],
+                   "bystander": {lvl: 0 for lvl in SHOWN_LEVELS},
+                   "target": {lvl: 0 for lvl in SHOWN_LEVELS}} for m in methods}
            for s in ("cross", "takeover")}
     skipped = 0
     for tp, bp in pairs:
@@ -201,21 +256,31 @@ def main() -> int:
                 r["sec_per_frame"].append(spf)
                 for out, src, bt, bb in zip(outs, frames, gt_t, gt_b):
                     r["target_frames"] += 1
-                    r["target_shown"] += _visible_fraction(out, src, bt) >= SHOWN
+                    vis_t = _visible_fraction(out, src, bt)
+                    for lvl, thr in SHOWN_LEVELS.items():
+                        r["target"][lvl] += vis_t >= thr
                     if bb is not None:
                         r["bystander_frames"] += 1
-                        r["bystander_shown"] += _visible_fraction(out, src, bb, occluder=bt) >= SHOWN
+                        vis_b = _visible_fraction(out, src, bb, occluder=bt)
+                        for lvl, thr in SHOWN_LEVELS.items():
+                            r["bystander"][lvl] += vis_b >= thr
 
     report = {"clips_per_scenario": len(pairs) - skipped, "frames_per_clip": FRAMES,
               "frame_size": [W, H], "face_px": FACE, "shown_threshold": SHOWN,
+              "shown_thresholds": SHOWN_LEVELS, "interval": "wilson_95",
               "match_threshold": THRESHOLD, "skipped_pairs": skipped, "results": {}}
     for scenario, by_m in agg.items():
         report["results"][scenario] = {}
         for method, r in by_m.items():
+            nb, nt = r["bystander_frames"], r["target_frames"]
             report["results"][scenario][method] = {
-                "bystander_leak_rate": round(r["bystander_shown"] / max(1, r["bystander_frames"]), 4),
-                "bystander_shown": r["bystander_shown"], "bystander_frames": r["bystander_frames"],
-                "target_reveal_rate": round(r["target_shown"] / max(1, r["target_frames"]), 4),
+                # Original fields (>= 50 % untouched), kept for comparison with earlier runs.
+                "bystander_leak_rate": round(r["bystander"]["shown_ge_50"] / max(1, nb), 4),
+                "bystander_shown": r["bystander"]["shown_ge_50"], "bystander_frames": nb,
+                "target_reveal_rate": round(r["target"]["shown_ge_50"] / max(1, nt), 4),
+                # Both thresholds with 95 % Wilson intervals.
+                "bystander": {"frames": nb, **{lvl: _rate(k, nb) for lvl, k in r["bystander"].items()}},
+                "target": {"frames": nt, **{lvl: _rate(k, nt) for lvl, k in r["target"].items()}},
                 "ms_per_frame_median": round(1000 * statistics.median(r["sec_per_frame"]), 1)
                 if r["sec_per_frame"] else None,
             }

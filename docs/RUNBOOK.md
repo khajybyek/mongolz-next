@@ -121,7 +121,16 @@ Per-incident playbooks:
 #### c. Camera operator reports unauthorized reveal
 
 1. `SELECT * FROM reveal_jobs ORDER BY created_at DESC LIMIT 20` — verify request had 4-eyes approval
-   (`approved_by <> requested_by`). A row with `approval_required = false` is the super admin's own
+   (`approved_by <> requested_by`) and its two ledger rows: a `REVEAL_REQUEST` by `requested_by` and a
+   `REVEAL_APPROVE` by `approved_by`, each with `detail` starting `job <id> `. Since 20261206120000 the web
+   writes both before the job is created / queued, and `claim_reveal_job()` never starts a 4-eyes job
+   without both — a job that ran without them was not run through this claim (treat as §b). A
+   `REVEAL_REQUEST_ABORTED` / `REVEAL_APPROVE_ABORTED` row for the same job means that request or approval
+   did not take effect (job not created; approval lost the race or was refused by the database).
+   Jobs requested or approved by the web before 20261206120000 lack the prefixed rows and stay queued:
+   list and fail them with the statements in the header of
+   `supabase/migrations/20261206120000_reveal_ledger_required.sql`; the requester resubmits.
+   A row with `approval_required = false` is the super admin's own
    reveal, which by owner decision needs no second admin (ADR 0003 amendment): check that
    `requested_by` is the super admin and that a `REVEAL_SUPER_ADMIN_SELF_APPROVED` audit row names the job
    (the web writes it before the job row, and `claim_reveal_job()` refuses a self-approved job without it —
@@ -131,7 +140,9 @@ Per-incident playbooks:
    abort row says "creation unconfirmed … it may run" needs a look at the job's status.
 2. `SELECT * FROM audit_log WHERE action LIKE 'REVEAL_%' AND created_at >= now() - interval '24 hours'`.
 3. If approval missing → revoke the requesting admin's role pending investigation.
-4. If the super admin account itself is suspected compromised: arm the kill switch first
+4. The super admin's self-approval switch is **off** by default since 20261206120000 (check:
+   `select super_admin_self_reveal from private.security_settings;`). If it was re-armed and the super
+   admin account itself is suspected compromised: turn it off again first
    (`update private.security_settings set super_admin_self_reveal = false, updated_at = now(), updated_by = '<who> — <incident>';`),
    which sends that account back through 4-eyes and stops self-approved jobs that are still queued
    (the claim refuses them; cancel them with the statement in the header of
@@ -487,21 +498,22 @@ unaffected by this table. What follows is what a **logged-in browser session**
 
 | Bucket | `authenticated` may | How the app actually reads it |
 |---|---|---|
-| `faces` | nothing (restrictive fence) | `/api/faces/[id]/secure-crop` → reveal_level gate + `FACE_CROP_VIEWED` audit row; `components/face-thumb.tsx` renders that route |
+| `faces` | nothing (restrictive fence) | `/api/faces/[id]/secure-crop` → reveal_level gate + `FACE_CROP_VIEWED` audit row, then **pixelated server-side** (`lib/face-crop-mask.ts`, 8 cells on the long side) — unmasked crop pixels never reach the browser; `components/face-thumb.tsx` renders that route |
 | `revealed` | nothing (restrictive fence, since 20260907100000) | `/api/reveal/[jobId]/output` → job authority + fresh re-auth |
 | `recordings` | SELECT of `recordings.storage_path` only, admin **or** viewer, and only for cameras the user may see | `/playback/[id]` signs the baked artifact; `on_demand` recordings stream through `/api/recordings/[id]/view` → ML |
 | `suspects` | admin: read + write + delete | `/suspects` pages sign and upload enrolment photos with the user-scoped client; deleting a suspect removes its photo with the service role |
-| `alert-screenshots` | admin: read | `/suspects/[id]` signs the latest alert screenshot |
+| `alert-screenshots` | nothing (restrictive fence, since 20261206110000) | not read by the app — the pipeline never writes it; an alert's picture is its `face_id` crop through `/api/faces/[id]/secure-crop` |
 | `branding` | public read of `logo.png`, `logo-text.svg`, `favicon.png`, `apple-icon.png`; admin write | public bucket, served straight to the browser |
 
 Encrypted originals (`recordings.original_path`, `<face>.enc`) are not in that
 table on purpose: only the ML service decrypts, so only the ML service reads
 them.
 
-**Verify (read-only).** After the migration the table holds seven permissive
+**Verify (read-only).** After the migration the table holds six permissive
 policies — `storage: operator read recordings (permission aware)`,
-`storage: admin suspects`, `storage: admin read alert screenshots`, and the
-four pre-existing `branding_*` ones — plus two restrictive fences:
+`storage: admin suspects`, and the four pre-existing `branding_*` ones
+(`storage: admin read alert screenshots` was dropped by 20261206110000) — plus
+the restrictive fences:
 
 ```bash
 supabase db query --linked "select policyname, permissive, roles::text, cmd \
@@ -509,8 +521,8 @@ supabase db query --linked "select policyname, permissive, roles::text, cmd \
   order by permissive desc, policyname;"
 ```
 
-Expect the two `RESTRICTIVE` rows (`bucket_id <> 'faces'`, `bucket_id <>
-'revealed'`) and **no** policy whose `qual` is a bare `private.is_admin()`
+Expect the `RESTRICTIVE` rows (`bucket_id <> 'faces'`, `bucket_id <>
+'revealed'`, `bucket_id <> 'alert-screenshots'`, plus the second-factor fence) and **no** policy whose `qual` is a bare `private.is_admin()`
 with no `bucket_id` test. The code side is asserted in CI:
 
 ```bash

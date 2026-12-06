@@ -8,9 +8,11 @@ import { useT } from "@/lib/i18n/client";
 /**
  * Unified face-crop thumbnail. Loads every crop through the single
  * /api/faces/[id]/secure-crop endpoint, which decrypts sealed crops
- * (authority-gated) or streams legacy plaintext crops — so display sites
- * never touch the storage layer directly and the crop can be encrypt-only
- * at rest (ADR 0009, Tier 2).
+ * (authority-gated) or reads legacy plaintext crops and PIXELATES both
+ * server-side before answering (lib/face-crop-mask.ts) — so display sites
+ * never touch the storage layer directly, the crop can be encrypt-only at
+ * rest (ADR 0009, Tier 2), and an unmasked face only ever reaches the
+ * browser through an approved reveal job's output.
  *
  *   • loading → spinner
  *   • 403 (above the viewer's reveal_level) / error → lock placeholder
@@ -38,7 +40,10 @@ export function FaceThumb({
   const [status, setStatus] = useState<"loading" | "ok" | "err">("loading");
 
   return (
-    <div className={cn("relative overflow-hidden bg-bg-tertiary", className)}>
+    <div
+      className={cn("relative overflow-hidden bg-bg-tertiary", className)}
+      title={status === "ok" ? t("face_masked_hint") : undefined}
+    >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={`/api/faces/${faceId}/secure-crop`}
@@ -48,7 +53,9 @@ export function FaceThumb({
         onLoad={() => setStatus("ok")}
         onError={() => setStatus("err")}
         className={cn(
-          "absolute inset-0 w-full h-full object-cover transition-opacity",
+          // pixelated: keep the server's flat cells crisp when the browser
+          // scales the thumbnail (no smoothing that would fake detail).
+          "absolute inset-0 w-full h-full object-cover transition-opacity [image-rendering:pixelated]",
           status === "ok" ? "opacity-100" : "opacity-0",
         )}
       />

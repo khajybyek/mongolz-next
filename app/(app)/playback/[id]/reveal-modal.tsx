@@ -13,7 +13,7 @@ import {
   Download,
   ShieldCheck,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { FaceThumb } from "@/components/face-thumb";
 import { revealScopeCopy, REVEAL_REASON_MIN, REVEAL_REASON_MAX } from "@/lib/reveal-scope";
 import { useT } from "@/lib/i18n/client";
@@ -548,7 +548,10 @@ export function RevealModal({
                             "relative card p-1 aspect-square transition overflow-hidden",
                             isSel && "ring-2 ring-success"
                           )}
-                          title={`#${f.display_no}`}
+                          // Thumbnails are pixelated server-side: the number
+                          // matches the box on the masked video, and the
+                          // detection time narrows it down further.
+                          title={`#${f.display_no} · ${formatDate(f.detected_at)}`}
                         >
                           <FaceThumb
                             faceId={f.id}
