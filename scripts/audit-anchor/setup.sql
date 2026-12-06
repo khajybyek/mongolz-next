@@ -79,6 +79,26 @@ language sql stable as $$
    order by s.id
 $$;
 
+-- Another rule that is NOT in the repo: created_at never goes backwards by id
+-- by more than p_tolerance. audit_log_hash_trigger keeps a caller-supplied
+-- created_at (coalesce(new.created_at, now())), so anyone who may INSERT —
+-- the service-role key included — can stamp a new row with an old time; the
+-- row_hash covers that time but nothing compares it with the rows around it.
+-- Legitimate rows can go back slightly (created_at is the transaction start,
+-- ids follow the order the chain lock is taken), so production would need a
+-- tolerance; the test seeds one row per transaction and uses 0.
+create function anchor_test.created_at_regressions(p_tolerance interval default '0 seconds')
+returns table (id bigint, created_at timestamptz, max_before timestamptz)
+language sql stable as $$
+  select s.id, s.created_at, s.max_before
+    from (select a.id, a.created_at,
+                 max(a.created_at) over (order by a.id rows between unbounded preceding and 1 preceding)
+                   as max_before
+            from public.audit_log a) s
+   where s.created_at < s.max_before - p_tolerance
+   order by s.id
+$$;
+
 -- Hash oracle: the row_hash verify_audit_chain() expects for a row it flags
 -- (chained to the previous row by id).
 create function anchor_test.oracle_hash(p_id bigint) returns text
@@ -191,6 +211,8 @@ as $$
                         from public.verify_audit_chain() v),
     'linear_violations', (select coalesce(json_agg(l.id order by l.id), '[]'::json)
                             from anchor_test.linear_violations() l),
+    'created_at_regressions', (select coalesce(json_agg(c.id order by c.id), '[]'::json)
+                                 from anchor_test.created_at_regressions() c),
     'head', (select json_build_object('id', h.id, 'row_hash', h.row_hash, 'created_at', h.created_at)
                from public.audit_chain_head() h),
     'anchor_rows', (select coalesce(json_object_agg(x.id::text,

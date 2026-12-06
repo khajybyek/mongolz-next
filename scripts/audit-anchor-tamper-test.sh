@@ -27,8 +27,12 @@
 #               plus genTime against the time the anchor was posted
 #      linear   a stricter rule that is NOT in the repo: every prev_hash is
 #               the row_hash of the previous row by id
-#    It also checks what the service-role key alone can do (append: yes;
-#    UPDATE/DELETE: refused by the immutability trigger).
+#      created_at order  another rule that is NOT in the repo: created_at
+#               never goes backwards by id (the trigger keeps a
+#               caller-supplied created_at)
+#    It also checks what the service-role key alone can do (append, also
+#    with an old created_at: yes; UPDATE/DELETE: refused by the immutability
+#    trigger).
 # 4. Compares each observation with its expected outcome, prints a table and
 #    writes a JSON report. Exit 0 only when every case matches.
 # 5. Stops the database and deletes its volume (ANCHOR_TEST_KEEP=1 keeps it).
@@ -287,14 +291,16 @@ observe() {
         gen_time: $v.token.gen_time, claimed_time: $v.claimed_time}}' <<<"$anchors")
   done
   jq -c --argjson anchors "$anchors" '
-    {rows, max_id, verify_broken, linear_violations, head, anchors: $anchors}
+    {rows, max_id, verify_broken, linear_violations, created_at_regressions, head, anchors: $anchors}
     | .verify = (if (.verify_broken | length) > 0 then "flags" else "clean" end)
     | .linear = (if (.linear_violations | length) > 0 then "flags" else "clean" end)
+    | .created_at_order = (if (.created_at_regressions | length) > 0 then "flags" else "clean" end)
     | .detected_by_repo_procedure =
         (.verify == "flags" or ([.anchors[] | (.runbook != "match" or (.token_over_published | not))] | any))
     | .detected_with_token_over_db_row = ([.anchors[] | (.token_over_db_row | not)] | any)
     | .detected_with_skew_check = ([.anchors[] | (.skew_ok == false)] | any)
-    | .detected_with_linear_rule = (.linear == "flags")' <<<"$state"
+    | .detected_with_linear_rule = (.linear == "flags")
+    | .detected_with_created_at_order = (.created_at_order == "flags")' <<<"$state"
 }
 
 # Expected-outcome builders.
@@ -328,9 +334,10 @@ record() {  # key attacker recompute description expected observed [kind: attack
     "$1" "$3" "$(jq -r .verify <<<"$6")" "$(jq -r '[.anchors[] | .runbook] | join("/")' <<<"$6")" \
     "$(jq -r .linear <<<"$6")" \
     "$(jq -r 'if .detected_by_repo_procedure then "repo checks"
-              elif .detected_with_skew_check then "genTime check only"
-              elif .detected_with_linear_rule then "linear rule only"
-              else "none" end' <<<"$6")"
+              else [if .detected_with_linear_rule then "linear rule" else empty end,
+                    if .detected_with_created_at_order then "created_at order" else empty end,
+                    if .detected_with_skew_check then "genTime check" else empty end]
+                   | if length == 0 then "none" else join(" + ") + " only" end end' <<<"$6")"
 }
 
 EDIT_DETAIL="update public.audit_log set detail = replace(detail, 'anchor tamper test row', 'EDITED row')"
@@ -343,7 +350,8 @@ run_cases() {
 
   restore
   record baseline "$who" - "no tampering" \
-    "$(expect clean clean false "$(A A1 match true true)")" "$(observe A1)" control
+    "$(expect clean clean false "$(A A1 match true true)" | with '{created_at_regressions: []}')" \
+    "$(observe A1)" control
 
   # (i) edit an old row, leave the hashes alone
   restore
@@ -536,7 +544,8 @@ SQL
   record vi_edit_old_row_keep_decoy "$who" - \
     "re-attribute row 10 to another admin; its original copy moves to the free id; no later row re-hashed" \
     "$(expect clean flags false "$(A A1 match true true)" \
-        | with "{linear_violations: [$R11, $GAP, $R26], original_row_10_found_at: [$GAP]}")" \
+        | with "{linear_violations: [$R11, $GAP, $R26], created_at_regressions: [$GAP],
+                 original_row_10_found_at: [$GAP]}")" \
     "$(observe A1 | jq -c --argjson o "$original" '. + {original_row_10_found_at: $o}')"
 
   # (vii) the anchor record itself is changed after a rewrite (case ii, replay)
@@ -587,7 +596,27 @@ values ('REVEAL_APPROVE', '{"forged":true,"via":"service_role"}',
 SQL
   record iii_a_append_forged_via_service_role service_role - \
     "a service-role key holder appends a forged REVEAL_APPROVE through the normal path after A1" \
-    "$(expect clean clean false "$(A A1 match true true)")" "$(observe A1)"
+    "$(expect clean clean false "$(A A1 match true true)" | with '{created_at_regressions: []}')" \
+    "$(observe A1)"
+
+  # The same append with an old created_at: the trigger keeps a caller-supplied
+  # created_at, so the row lands after A1 by id but is dated before it.
+  restore
+  local backdated
+  backdated=$(psql_as postgres "${VARS[@]}" <<'SQL'
+set role service_role;
+insert into public.audit_log (action, detail, user_id, user_email, created_at)
+select 'REVEAL_APPROVE', '{"forged":true,"via":"service_role","note":"dated a day before the anchored head"}',
+       '22222222-2222-4222-8222-222222222222', 'admin2@example.test', a.created_at - interval '1 day'
+  from public.audit_log a where a.id = :r40
+returning id;
+SQL
+)
+  [[ "$backdated" =~ ^[0-9]+$ ]] || die "backdated service-role insert returned '$backdated'"
+  record iii_d_append_backdated_via_service_role service_role - \
+    "a service-role key holder appends a forged REVEAL_APPROVE with created_at one day before the anchored head" \
+    "$(expect clean clean false "$(A A1 match true true)" | with "{created_at_regressions: [$backdated]}")" \
+    "$(observe A1 | jq -c --argjson id "$backdated" '. + {backdated_row_id: $id}')"
 
   restore
   local upd del refused
@@ -665,14 +694,19 @@ jq -n \
        passed: ([$cases[] | select(.pass)] | length),
        failed: ([$cases[] | select(.pass | not)] | length),
        control_false_alarm: ([$cases[] | select(.kind == "control") | .observed.detected_by_repo_procedure
-                                or .observed.detected_with_linear_rule or .observed.detected_with_skew_check] | any),
+                                or .observed.detected_with_linear_rule or .observed.detected_with_created_at_order
+                                or .observed.detected_with_skew_check] | any),
+       note: "caught_only_by_<check>: attack cases the repo procedure (verify_audit_chain + RUNBOOK row_hash comparison + token over the published JSON) misses and <check> catches; a case can be listed under more than one check",
        blocked_attempts: ([$cases[] | select(.kind == "blocked") | .case] | unique),
        detected_by_repo_procedure: ([$cases[] | select(.kind == "attack" and .observed.detected_by_repo_procedure) | .case] | unique),
        undetected_by_repo_procedure: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not)) | .case] | unique),
        caught_only_by_linear_rule: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_linear_rule) | .case] | unique),
+       caught_only_by_created_at_order: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_created_at_order) | .case] | unique),
        caught_only_by_genTime_check: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_skew_check) | .case] | unique),
        undetected_by_every_check: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not)
-                                     and (.observed.detected_with_linear_rule | not) and (.observed.detected_with_skew_check | not)) | .case] | unique)
+                                     and (.observed.detected_with_linear_rule | not)
+                                     and (.observed.detected_with_created_at_order | not)
+                                     and (.observed.detected_with_skew_check | not)) | .case] | unique)
      }
    }' > "$REPORT"
 

@@ -413,8 +413,8 @@ machine. It then tampers with the ledger as `supabase_admin` (superuser) and as
 (`scripts/verify-audit-anchor.sh`, which also checks a published anchor
 offline) report. The database and its volume are deleted afterwards. Needs
 Docker, the Supabase CLI, `jq` and OpenSSL 3 (`OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl`
-on macOS). Run on 2026-12-07 at `a860853`: 42/42 cases matched the expected
-outcome.
+on macOS). Run on 2026-12-07 against the migrations at `a860853`: 43/43 cases
+matched the expected outcome.
 
 | Tampering by a database administrator | `verify_audit_chain()` | Anchor check | Caught |
 |---|---|---|---|
@@ -424,6 +424,7 @@ outcome.
 | Delete one row without re-hashing | flags the next row | match | yes |
 | Replace the anchored JSON in the comment, keep the token | clean | token fails | yes |
 | Rewrite or delete rows written after the newest anchor; append forged rows (the service-role key alone can append) | clean | match | no — the next anchor freezes whatever is there |
+| Append a forged row with an old `created_at` (the service-role key alone can: the trigger keeps a caller-supplied `created_at`) | clean | match | no — only a `created_at`-order check (not in the repo) flags it |
 | Insert a backdated forged row at a free id (an id gap, or id 0 with a genesis `prev_hash`) | clean | match | no |
 | Re-attribute an old row and keep its original copy at a free id | clean | match | no (the original survives, out of place) |
 | Re-stamp a rewritten head with a fresh token, paste it into the old comment | clean | match, token valid | only if the token's genTime is compared with the comment time (`--claimed-time`) |
@@ -434,8 +435,11 @@ recorded `prev_hash` names any existing row, or genesis, and an anchor pins one
 rule that is not in the migrations — every `prev_hash` equals the previous
 row's `row_hash` by id — which catches those three; production would need an
 allow-list for the rows the migrations document as exceptions (backfilled early
-rows, the 2026-09-23 race). Service-role `UPDATE` and `DELETE` are refused by
-the immutability trigger.
+rows, the 2026-09-23 race). It also reports whether `created_at` ever goes
+backwards by id, which catches the backdated append and the kept original;
+in production that check needs a small tolerance, because `created_at` is the
+transaction start while ids follow the order the chain lock is taken.
+Service-role `UPDATE` and `DELETE` are refused by the immutability trigger.
 
 ---
 
