@@ -4,8 +4,10 @@
 -- and a demotion stop it, it never runs without its hash-chained ledger row,
 -- and the 4-eyes path keeps working.
 -- Also 20261206120000: a 4-eyes job runs only while the requester's
--- REVEAL_REQUEST row and the approver's REVEAL_APPROVE row, both starting
--- 'job <id> ', exist; and the self-reveal switch defaults to off.
+-- REVEAL_REQUEST row and the approver's REVEAL_APPROVE row exist; and the
+-- self-reveal switch defaults to off. Since 20261207120000 every ledger row
+-- the claim accepts names the job in audit_log.subject_id; the 'job <id> '
+-- detail prefix alone no longer counts.
 --   guard_reveal_self_approval (trigger), reveal_jobs_four_eyes_chk (CHECK),
 --   claim_reveal_job(), private/public.super_admin_self_reveal_allowed().
 -- Everything runs in one transaction and rolls back.
@@ -94,11 +96,12 @@ begin
 
   -- ── 1. super admin: approval_required=false is accepted and claimable ────
   -- The web writes the ledger row BEFORE the job row (lib/reveal-self-
-  -- approval.ts#selfApprovalAuditDetail); the claim requires it.
-  insert into public.audit_log(action,detail,user_id,user_email) values
+  -- approval.ts#selfApprovalAuditDetail, subject_id = the job); the claim
+  -- requires it.
+  insert into public.audit_log(action,detail,user_id,user_email,subject_id) values
     ('REVEAL_SUPER_ADMIN_SELF_APPROVED',
      'job ' || self_job::text || ' · recording=' || recording::text || ' · method=suspect · reason_len=46',
-     super_admin,'super@self-reveal-test.invalid');
+     super_admin,'super@self-reveal-test.invalid',self_job);
   insert into public.reveal_jobs(
     id,recording_id,method,suspect_id,query_embedding,requested_by,requested_email,
     approved_by,approved_email,approved_at,approval_required,status,reason,request_scope,reveal_level
@@ -147,21 +150,22 @@ begin
   if public.claim_reveal_job(unrecorded_job) is not null then
     raise exception 'self-approved job without a ledger row was claimed';
   end if;
-  -- A ledger row for another job, by another user, or of another action
-  -- does not count.
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || gen_random_uuid()::text || ' · recording=x · method=suspect · reason_len=40',super_admin),
-    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=40',admin_a),
-    ('REVEAL_REQUEST','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=40',super_admin),
-    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','recording=x · job ' || unrecorded_job::text || ' · method=suspect',super_admin);
+  -- A ledger row for another job, by another user, of another action, or
+  -- naming the job only in its detail (the 20261206120000 match) does not
+  -- count.
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=40',super_admin,gen_random_uuid()),
+    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=40',admin_a,unrecorded_job),
+    ('REVEAL_REQUEST','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=40',super_admin,unrecorded_job),
+    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=40',super_admin,null);
   if public.claim_reveal_job(unrecorded_job) is not null then
     raise exception 'self-approved job was claimed on a ledger row that does not name it';
   end if;
   if (select status from public.reveal_jobs where id=unrecorded_job) <> 'queued' then
     raise exception 'an unclaimable self-approved job changed state';
   end if;
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=47',super_admin);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || unrecorded_job::text || ' · recording=x · method=suspect · reason_len=47',super_admin,unrecorded_job);
   if public.claim_reveal_job(unrecorded_job) is null then
     raise exception 'self-approved job was not claimable once its ledger row existed';
   end if;
@@ -224,7 +228,8 @@ begin
     raise exception 'an unapproved 4-eyes job was claimed';
   end if;
 
-  -- ── 4. 4-eyes jobs run only with BOTH ledger rows (20261206120000) ──────
+  -- ── 4. 4-eyes jobs run only with BOTH ledger rows (20261206120000), ─────
+  -- ──    each naming the job in subject_id (20261207120000) ──────────────
   insert into public.reveal_jobs(
     id,recording_id,method,suspect_id,query_embedding,requested_by,approved_by,
     approved_at,status,reason,request_scope,reveal_level
@@ -237,29 +242,30 @@ begin
   if public.claim_reveal_job(four_eyes_job) is not null then
     raise exception '4-eyes job without ledger rows was claimed';
   end if;
-  -- Rows that do not name this job, are by the wrong person, of the wrong
-  -- action, or carry the id in the old (unprefixed) format do not count.
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_REQUEST','job ' || gen_random_uuid()::text || ' · recording=x · awaiting 4-eyes approval',admin_a),
-    ('REVEAL_APPROVE','job ' || gen_random_uuid()::text || ' · requested_by=x → approved',admin_b),
-    ('REVEAL_REQUEST','job ' || four_eyes_job::text || ' · recording=x · awaiting 4-eyes approval',admin_b),
-    ('REVEAL_APPROVE','job ' || four_eyes_job::text || ' · requested_by=x → approved',admin_a),
-    ('REVEAL_REQUEST_ABORTED','job ' || four_eyes_job::text || ' · not created',admin_a),
-    ('REVEAL_APPROVE_ABORTED','job ' || four_eyes_job::text || ' · approval not applied',admin_b),
-    ('REVEAL_REQUEST','recording=x · job ' || four_eyes_job::text || ' · awaiting 4-eyes approval',admin_a),
-    ('REVEAL_APPROVE','job ' || four_eyes_job::text || '(requested_by=x) → approved',admin_b);
+  -- Rows that name another job, are by the wrong person, of the wrong
+  -- action, or name this job only in their detail (no subject_id — what the
+  -- 20261206120000 claim matched) do not count.
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_REQUEST','job ' || four_eyes_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a,gen_random_uuid()),
+    ('REVEAL_APPROVE','job ' || four_eyes_job::text || ' · requested_by=x → approved',admin_b,gen_random_uuid()),
+    ('REVEAL_REQUEST','job ' || four_eyes_job::text || ' · recording=x · awaiting 4-eyes approval',admin_b,four_eyes_job),
+    ('REVEAL_APPROVE','job ' || four_eyes_job::text || ' · requested_by=x → approved',admin_a,four_eyes_job),
+    ('REVEAL_REQUEST_ABORTED','job ' || four_eyes_job::text || ' · not created',admin_a,four_eyes_job),
+    ('REVEAL_APPROVE_ABORTED','job ' || four_eyes_job::text || ' · approval not applied',admin_b,four_eyes_job),
+    ('REVEAL_REQUEST','job ' || four_eyes_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a,null),
+    ('REVEAL_APPROVE','job ' || four_eyes_job::text || ' · requested_by=x → approved',admin_b,null);
   if public.claim_reveal_job(four_eyes_job) is not null then
     raise exception '4-eyes job was claimed on ledger rows that do not name it';
   end if;
   -- The request row alone is not enough...
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_REQUEST','job ' || four_eyes_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_REQUEST','job ' || four_eyes_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a,four_eyes_job);
   if public.claim_reveal_job(four_eyes_job) is not null then
     raise exception '4-eyes job was claimed without the approver''s REVEAL_APPROVE row';
   end if;
   -- ...nor the approval row alone.
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_APPROVE','job ' || approval_only_job::text || ' · requested_by=x → approved',admin_b);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_APPROVE','job ' || approval_only_job::text || ' · requested_by=x → approved',admin_b,approval_only_job);
   if public.claim_reveal_job(approval_only_job) is not null then
     raise exception '4-eyes job was claimed without the requester''s REVEAL_REQUEST row';
   end if;
@@ -268,9 +274,9 @@ begin
     raise exception 'an unclaimable 4-eyes job changed state';
   end if;
   -- Both rows present: claimable.
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_APPROVE','job ' || four_eyes_job::text || ' · requested_by=x → approved',admin_b),
-    ('REVEAL_REQUEST','job ' || approval_only_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_APPROVE','job ' || four_eyes_job::text || ' · requested_by=x → approved',admin_b,four_eyes_job),
+    ('REVEAL_REQUEST','job ' || approval_only_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a,approval_only_job);
   if public.claim_reveal_job(four_eyes_job) is null then
     raise exception '4-eyes job with both ledger rows was not claimable';
   end if;
@@ -278,9 +284,9 @@ begin
     raise exception '4-eyes job was not claimable once its request row existed';
   end if;
   -- The super admin can still take the normal path and approve someone else's.
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_REQUEST','job ' || pending_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a),
-    ('REVEAL_APPROVE','job ' || pending_job::text || ' · requested_by=x → approved',super_admin);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_REQUEST','job ' || pending_job::text || ' · recording=x · awaiting 4-eyes approval',admin_a,pending_job),
+    ('REVEAL_APPROVE','job ' || pending_job::text || ' · requested_by=x → approved',super_admin,pending_job);
   update public.reveal_jobs set status='queued',approved_by=super_admin,approved_at=now() where id=pending_job;
   if public.claim_reveal_job(pending_job) is null then
     raise exception 'job approved by the super admin as second admin was not claimable';
@@ -288,8 +294,8 @@ begin
 
   -- ── 5. kill switch off ──────────────────────────────────────────────────
   -- Recorded like the web does, so only the switch can refuse it below.
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || queued_self_job::text || ' · recording=x · method=suspect · reason_len=40',super_admin);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || queued_self_job::text || ' · recording=x · method=suspect · reason_len=40',super_admin,queued_self_job);
   insert into public.reveal_jobs(
     id,recording_id,method,suspect_id,query_embedding,requested_by,
     approved_by,approved_at,approval_required,status,reason,request_scope,reveal_level
@@ -339,8 +345,8 @@ begin
   update private.security_settings set super_admin_self_reveal = true;
 
   -- ── 6. a demoted requester's job is not claimable ───────────────────────
-  insert into public.audit_log(action,detail,user_id) values
-    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || demoted_job::text || ' · recording=x · method=suspect · reason_len=35',super_admin);
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_SUPER_ADMIN_SELF_APPROVED','job ' || demoted_job::text || ' · recording=x · method=suspect · reason_len=35',super_admin,demoted_job);
   insert into public.reveal_jobs(
     id,recording_id,method,suspect_id,query_embedding,requested_by,
     approved_by,approved_at,approval_required,status,reason,request_scope,reveal_level
@@ -377,7 +383,7 @@ begin
     raise exception 'reveal_jobs became writable with a user token';
   end if;
 
-  raise notice 'Super-admin reveal SQL: self-approval, ledger, guard, kill switch, demotion, 4-eyes ledger and default-off assertions passed';
+  raise notice 'Super-admin reveal SQL: self-approval, ledger by subject, guard, kill switch, demotion, 4-eyes ledger and default-off assertions passed';
 end;
 $$;
 rollback;

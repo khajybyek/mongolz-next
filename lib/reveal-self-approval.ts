@@ -21,8 +21,9 @@ export const SELF_APPROVED_AUDIT_ACTION = "REVEAL_SUPER_ADMIN_SELF_APPROVED";
  * Audit action that corrects the ledger when the self-approval rows were
  * written but the self-approved job was not created as such: the database
  * refused it (the request was filed for 4-eyes approval instead), the insert
- * failed, or its outcome could not be confirmed. Its detail starts with
- * `job <id>` like the self-approval row it follows.
+ * failed, or its outcome could not be confirmed. Like the self-approval row
+ * it follows, it names the job in subject_id and its detail starts with
+ * `job <id>`.
  */
 export const SELF_APPROVAL_ABORTED_AUDIT_ACTION = "REVEAL_SELF_APPROVAL_ABORTED";
 
@@ -40,10 +41,11 @@ export const REVEAL_START_UNCONFIRMED_CODE = "START_UNCONFIRMED";
  * Detail of the REVEAL_SUPER_ADMIN_SELF_APPROVED ledger row: ids and the
  * reason's length only — the reason text stays in reveal_jobs.
  *
- * The `job <id> ` prefix is load-bearing: claim_reveal_job() (migration
- * 20260930120000) claims a self-approved job only while a
- * REVEAL_SUPER_ADMIN_SELF_APPROVED row by the requester whose detail starts
- * with `job <id> ` exists. Change the prefix and those jobs never run.
+ * The `job <id> ` prefix is for people reading /audit. claim_reveal_job()
+ * claims a self-approved job only while a REVEAL_SUPER_ADMIN_SELF_APPROVED
+ * row by the requester exists whose subject_id is the job id (migration
+ * 20261207120000; before it, 20260930120000 and 20261206120000 matched this
+ * prefix). The start route writes that subject (lib/audit.ts#auditRow).
  */
 export function selfApprovalAuditDetail(input: {
   jobId: string;

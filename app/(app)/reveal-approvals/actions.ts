@@ -12,7 +12,7 @@ import { canReadRevealOutput, readRevealAuthority } from "@/lib/reveal-authority
 import { mlTriggerReveal, MLError } from "@/lib/ml-client";
 import { ensureFreshReauth } from "@/lib/auth/step-up";
 import { notifyRevealDecision } from "@/lib/notify";
-import { REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
+import { auditRow, REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
 import { isDatabaseVerdict } from "@/lib/reveal-self-approval";
 
 /**
@@ -35,13 +35,27 @@ const reasonSchema = z.string().trim().min(3).max(500);
  * Write one ledger row. Returns true only when the database confirmed it.
  * Callers that merely annotate ignore the answer; the approval ledger row is
  * load-bearing (claim_reveal_job requires it) and refuses on false.
+ *
+ * `jobId` becomes the row's subject_id (20261207120000). claim_reveal_job()
+ * matches the REVEAL_APPROVE row by it; the follow-up rows of an approval
+ * (*_ABORTED, REVEAL_APPROVE_DEFERRED) keep the same subject. REVEAL_REJECT
+ * passes none: it is written after its state change, so while the web runs
+ * ahead of the migration a subject would only cost the reject its audit row.
  */
-async function audit(action: string, detail: string, userId: string, userEmail: string): Promise<boolean> {
+async function audit(
+  action: string,
+  detail: string,
+  userId: string,
+  userEmail: string,
+  jobId?: string,
+): Promise<boolean> {
   const svc = createServiceClient();
   const h = await headers();
   const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
   try {
-    const res = await svc.from("audit_log").insert({ action, detail, user_id: userId, user_email: userEmail, ip });
+    const res = await svc
+      .from("audit_log")
+      .insert(auditRow({ action, detail, userId, userEmail, ip, subjectId: jobId }));
     if (res?.error) {
       console.error(`[reveal-approvals] audit insert ${action}:`, res.error.message);
       return false;
@@ -84,15 +98,17 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
   if (job.requested_by === ctx.user.id) return { error: "SELF" };
 
   // Ledger FIRST (migration 20261206120000). claim_reveal_job() runs a 4-eyes
-  // job only while this approver's REVEAL_APPROVE row — detail starting
-  // `job <id> ` — exists, and the durable ML worker claims a queued row within
-  // seconds without waiting for this action. So the row is committed before
-  // the job can become queued, and an audit outage refuses the approval.
+  // job only while this approver's REVEAL_APPROVE row — subject_id = the job
+  // (20261207120000) — exists, and the durable ML worker claims a queued row
+  // within seconds without waiting for this action. So the row is committed
+  // before the job can become queued, and an audit outage (or a web build
+  // running ahead of that migration) refuses the approval.
   const approved = await audit(
     REVEAL_LEDGER_ACTIONS.APPROVE,
     revealLedgerDetail(job.id, `requested_by=${job.requested_email} → approved for durable processing`),
     ctx.user.id,
     ctx.user.email,
+    job.id,
   );
   if (!approved) return { error: "AUDIT_UNAVAILABLE" };
 
@@ -120,6 +136,7 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
         revealLedgerDetail(job.id, `approval not applied (database refused: ${error.code}) · nothing queued`),
         ctx.user.id,
         ctx.user.email,
+        job.id,
       );
     }
     return { error: "DB" };
@@ -134,6 +151,7 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
       revealLedgerDetail(job.id, "approval not applied — the request was already decided by someone else"),
       ctx.user.id,
       ctx.user.email,
+      job.id,
     );
     return { error: "ALREADY_DECIDED" };
   }
@@ -154,6 +172,7 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
       `job ${job.id} approved but ML trigger failed: ${msg}`,
       ctx.user.id,
       ctx.user.email,
+      job.id,
     );
     // The durable worker will discover the queued row. A late HTTP failure
     // must never overwrite processing/completed or undo a valid approval.

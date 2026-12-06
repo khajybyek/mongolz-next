@@ -122,14 +122,18 @@ Per-incident playbooks:
 
 1. `SELECT * FROM reveal_jobs ORDER BY created_at DESC LIMIT 20` — verify request had 4-eyes approval
    (`approved_by <> requested_by`) and its two ledger rows: a `REVEAL_REQUEST` by `requested_by` and a
-   `REVEAL_APPROVE` by `approved_by`, each with `detail` starting `job <id> `. Since 20261206120000 the web
+   `REVEAL_APPROVE` by `approved_by`, each with `subject_id` = the job id (since 20261207120000; the
+   `job <id> · …` detail is for reading only — the claim never looks at it). Since 20261206120000 the web
    writes both before the job is created / queued, and `claim_reveal_job()` never starts a 4-eyes job
    without both — a job that ran without them was not run through this claim (treat as §b). A
    `REVEAL_REQUEST_ABORTED` / `REVEAL_APPROVE_ABORTED` row for the same job means that request or approval
    did not take effect (job not created; approval lost the race or was refused by the database).
-   Jobs requested or approved by the web before 20261206120000 lack the prefixed rows and stay queued:
-   list and fail them with the statements in the header of
-   `supabase/migrations/20261206120000_reveal_ledger_required.sql`; the requester resubmits.
+   Everything recorded about one job: `SELECT * FROM audit_log WHERE subject_id = '<job id>' ORDER BY id`
+   (older rows: `detail LIKE 'job <job id> %'`).
+   Jobs whose ledger rows were written before 20261207120000 carry no `subject_id` and are never claimed
+   (production had one, stale in `pending_approval`, on 2026-12-06): reject them in `/reveal-approvals`,
+   or list and fail them with the statements in the header of
+   `supabase/migrations/20261207120000_audit_subject_and_hash_v2.sql`; the requester resubmits.
    A row with `approval_required = false` is the super admin's own
    reveal, which by owner decision needs no second admin (ADR 0003 amendment): check that
    `requested_by` is the super admin and that a `REVEAL_SUPER_ADMIN_SELF_APPROVED` audit row names the job
@@ -153,6 +157,12 @@ Per-incident playbooks:
 ```sql
 SELECT * FROM verify_audit_chain() LIMIT 20;   -- returns ONLY broken rows; empty = healthy
 ```
+
+Each row is checked by its own `hash_version`: 1 = the legacy `concat_ws('|', …)` formula (every row
+before 20261207120000), 2 = the length-prefixed encoding (ADR 0004 amendment). A row with a NULL
+`row_hash` or an unknown version is always reported. Version 1 rows do not cover `ip` or `id`, and a `|`
+inside `detail` / `user_email` can move a field boundary — such an edit to an old row is invisible to the
+verifier and to the anchors (§5b); version 2 rows have neither gap.
 
 Preserve as evidence — **do not backfill**. See [BREAK_GLASS.md §5](BREAK_GLASS.md).
 
@@ -327,6 +337,11 @@ auth schema from PITR or recreate users with the same UUIDs before loading
    ```sql
    SELECT count(*) FROM verify_audit_chain();   -- 0 = healthy
    ```
+
+   The restore re-inserts `audit_log` through the chain trigger, which hashes every new row as
+   version 2 (20261207120000). The restored chain verifies, but its `row_hash` values differ from the
+   source's version 1 rows and therefore from the production anchors (§5b): compare a restored chain
+   with the backup's rows, not with the anchors.
 
    ```bash
    curl -s "$RESTORE_URL/api/uptime" | jq       # status=ok, ml=ok, db=ok
@@ -1072,7 +1087,29 @@ openssl ts -verify -data anchor.json -in resp.tsr -CAfile cacert.pem -untrusted 
 
 (`cacert.pem` and `tsa.crt` from https://freetsa.org/files/.) Limits: rows
 written after the newest anchor are not yet covered (up to one day), and the
-anchor shows *that* history changed, not what it was before.
+anchor shows *that* history changed, not what it was before. An anchor fixes a
+`row_hash`, so it can only catch edits the hash covers: for version 1 rows
+(before 20261207120000) neither `ip` nor `id`, nor a `|` moved between
+`detail`, `user_id` and `user_email` (§2.3d).
+
+**Recompute one version 2 row outside the database** (no PostgreSQL code
+trusted — ADR 0004 amendment):
+
+```bash
+supabase db query --linked "set timezone to 'UTC'; select hash_version, prev_hash, id, action, detail,
+  user_id, user_email, ip::text, created_at::text, subject_id, row_hash from public.audit_log where id = <id>"
+```
+
+```python
+import hashlib
+def row_hash_v2(prev_hash, id, action, detail, user_id, user_email, ip, created_at, subject_id):
+    enc = lambda v: "-" if v is None else f"{len(str(v).encode())}:{v}"
+    fields = ["2", prev_hash, str(id), action, detail, user_id, user_email, ip, created_at, subject_id]
+    return hashlib.sha256("".join(enc(v) for v in fields).encode()).hexdigest()
+```
+
+Pass the text values exactly as printed (NULL as `None`; `ip` like `203.0.113.7/32`, `created_at`
+like `2026-12-07 01:02:03.456789+00`); the result must equal `row_hash`.
 
 ## 6. Contacts (capstone scope)
 
