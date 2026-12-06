@@ -116,33 +116,14 @@ export default async function SuspectDetailPage({
   }
 
   // ── Latest match preview ────────────────────────────────────────────────
-  // This used to sign `alerts.screenshot_path` against the `alert-screenshots`
-  // bucket and always got nothing back: the recording pipeline writes only the
-  // sealed crop `<faces.image_path>.enc` in the `faces` bucket, so the path on
-  // the alert row referenced an object that does not exist (measured: 13
-  // alerts, 1 path, 0 objects in that bucket — it has never received a write).
-  // The evidence is the face row, so the crop is rendered through
-  // /api/faces/[id]/secure-crop, which decrypts the sealed crop under this
-  // admin's reveal_level and streams legacy plaintext crops.
-  //
-  // An alert that genuinely carries an `alert-screenshots` object (uploaded by
-  // something other than the pipeline) still renders from it; that path is
-  // only taken when the alert has no face row to point at.
+  // The alert's evidence is its face row: the crop is rendered through
+  // /api/faces/[id]/secure-crop, which pixelates it server-side (the only
+  // path to an unmasked face is an approved reveal job). The recording
+  // pipeline never writes `alerts.screenshot_path` (20260909110000: the
+  // `alert-screenshots` bucket has never received a write), and a signed URL
+  // to that bucket would hand the browser unmasked pixels, so this page no
+  // longer signs one: an alert without a face row shows the placeholder.
   const latest = alerts[0] ?? null;
-  let latestScreenshotUrl: string | null = null;
-  if (latest && !latest.face_id) {
-    const { data: latestAlertRow } = await supabase
-      .from("alerts")
-      .select("screenshot_path")
-      .eq("id", latest.id)
-      .single<{ screenshot_path: string | null }>();
-    if (latestAlertRow?.screenshot_path) {
-      const { data: sig } = await supabase.storage
-        .from("alert-screenshots")
-        .createSignedUrl(latestAlertRow.screenshot_path, 60 * 30);
-      latestScreenshotUrl = sig?.signedUrl ?? null;
-    }
-  }
 
   // Aggregate stats. An unreadable count is "—", never 0 (lib/metrics.ts).
   const totalAlerts: number | null = totalRes.error ? null : (totalRes.count ?? null);
@@ -246,16 +227,13 @@ export default async function SuspectDetailPage({
             <div className="card flex gap-3">
               <div className="w-32 h-24 shrink-0 bg-bg-tertiary rounded overflow-hidden">
                 {latest.face_id ? (
-                  // The alert's own evidence, decrypted on demand by
+                  // The alert's own evidence, pixelated server-side by
                   // /api/faces/[id]/secure-crop (sealed or legacy plaintext).
                   <FaceThumb
                     faceId={latest.face_id}
                     sealed={sealedByFace.get(latest.face_id) ?? false}
                     className="w-full h-full"
                   />
-                ) : latestScreenshotUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={latestScreenshotUrl} alt="" className="w-full h-full object-cover" />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center text-[10px] text-text-faint">
                     {t("alert_no_screenshot")}

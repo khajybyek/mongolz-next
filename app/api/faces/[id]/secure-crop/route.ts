@@ -12,12 +12,19 @@
  *     Streamed directly from the faces bucket. Admin-gated only.
  *
  * Honest threat model: the ML service holds the master key and is the trusted
- * decryptor; the level gate is authorization enforced here + at ML, not a
+ * decryptor (it returns the plain crop to this server, which masks it); the level gate is authorization enforced here + at ML, not a
  * cryptographic wall against the service itself (see ADR 0009).
  *
  * Admin-only: face crops are admin-scoped (viewers never see face metadata;
  * the /wall kiosk only fetches crops for admins). reveal_level is read
  * server-side and is not client-forgeable.
+ *
+ * MASKED, ALWAYS (2026-12-06). Whatever the source, the crop is pixelated
+ * server-side (lib/face-crop-mask.ts, 8 cells on the long side) before a byte
+ * is sent: the raw decrypted / legacy pixels never reach the browser. The only
+ * path to an unmasked face of another person is an approved reveal job's
+ * output (/api/reveal/[jobId]/output). A crop that cannot be masked is not
+ * served (503 CROP_MASK_FAILED) — there is no fallback to the original.
  *
  * This is also where an ALERT's picture comes from. `alerts.screenshot_path`
  * is an `alert-screenshots` path and the pipeline has nothing to put there
@@ -32,9 +39,13 @@ import { requireAdminApi, isAuthErr } from "@/lib/supabase/auth";
 import { createServiceClient } from "@/lib/supabase/server";
 import { readRevealAuthority } from "@/lib/reveal-authority";
 import { recordAccess, READ_ACTIONS, ACCESS_THROTTLE_MS } from "@/lib/audit";
+import { FACE_MASK_HEADER, FACE_MASK_NAME, FaceMaskError, pixelateFaceCrop } from "@/lib/face-crop-mask";
 
 const ML_URL = process.env.NEXT_PUBLIC_ML_SERVICE_URL ?? "";
 const ML_TOKEN = process.env.ML_SERVICE_TOKEN ?? "";
+
+/** A face crop is a few KB; refuse to buffer anything absurd from upstream. */
+const MAX_CROP_BYTES = 5 * 1024 * 1024;
 
 const UUID_RE =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -76,12 +87,10 @@ export async function GET(
     if (error || !blob) {
       return NextResponse.json({ error: "crop unavailable" }, { status: 404 });
     }
-    const buf = Buffer.from(await blob.arrayBuffer());
-    await logCropRead(id, "legacy-plain", authority.level, auth.user, request);
-    return new NextResponse(buf, {
-      status: 200,
-      headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" },
-    });
+    if (blob.size > MAX_CROP_BYTES) {
+      return NextResponse.json({ error: "crop unavailable" }, { status: 502 });
+    }
+    return maskedResponse(id, "legacy-plain", new Uint8Array(await blob.arrayBuffer()), authority.level, auth.user, request);
   }
 
   // ── Sealed crop: authority-gated decrypt via ML. ──
@@ -111,11 +120,52 @@ export async function GET(
     );
   }
 
-  await logCropRead(id, "sealed", authority.level, auth.user, request);
+  let sealedBytes: Uint8Array;
+  try {
+    const declared = Number(upstream.headers.get("content-length") ?? "0");
+    if (declared > MAX_CROP_BYTES) throw new Error("crop too large");
+    sealedBytes = new Uint8Array(await upstream.arrayBuffer());
+    if (sealedBytes.byteLength > MAX_CROP_BYTES) throw new Error("crop too large");
+  } catch {
+    return NextResponse.json({ error: "crop unavailable" }, { status: 502 });
+  }
+  return maskedResponse(id, "sealed", sealedBytes, authority.level, auth.user, request);
+}
 
-  return new NextResponse(upstream.body, {
+/**
+ * Pixelate the crop, log the read, answer with the masked JPEG. The source
+ * bytes (decrypted or legacy plain) stay in this function's memory; if the
+ * mask fails nothing is sent and nothing is logged as a look.
+ */
+async function maskedResponse(
+  faceId: string,
+  kind: "sealed" | "legacy-plain",
+  source: Uint8Array,
+  level: number,
+  user: { id: string; email: string },
+  request: NextRequest,
+): Promise<NextResponse> {
+  let masked: Buffer;
+  try {
+    masked = await pixelateFaceCrop(source);
+  } catch (e) {
+    console.error(
+      "[secure-crop] mask failed — crop withheld:",
+      e instanceof FaceMaskError ? e.message : e instanceof Error ? e.message : "unknown",
+    );
+    return NextResponse.json({ error: "CROP_MASK_FAILED", code: "CROP_MASK_FAILED" }, { status: 503 });
+  }
+
+  await logCropRead(faceId, kind, level, user, request);
+
+  return new NextResponse(new Uint8Array(masked), {
     status: 200,
-    headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" },
+    headers: {
+      "Content-Type": "image/jpeg",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      [FACE_MASK_HEADER]: FACE_MASK_NAME,
+    },
   });
 }
 
@@ -137,7 +187,7 @@ async function logCropRead(
 ): Promise<void> {
   await recordAccess({
     action: READ_ACTIONS.FACE_CROP_VIEWED,
-    detail: `face=${faceId} · ${kind} · level=${level}`,
+    detail: `face=${faceId} · ${kind} · masked=${FACE_MASK_NAME} · level=${level}`,
     userId: user.id,
     userEmail: user.email,
     request,

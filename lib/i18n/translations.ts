@@ -489,9 +489,9 @@ export const T = {
   // ── Faces ──
   faces_title: { mn: "Илрүүлсэн царайнууд", en: "Detected faces", kr: "감지된 얼굴" },
   faces_subtitle: {
-    mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент.",
-    en: "Gallery of every detection. Latest 60 items.",
-    kr: "전체 감지 갤러리. 최근 60개.",
+    mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент. Зургууд пикселжсэн — нүүрийг зөвхөн батлагдсан reveal-ээр харна.",
+    en: "Gallery of every detection. Latest 60 items. Thumbnails are pixelated — faces are only shown through an approved reveal.",
+    kr: "전체 감지 갤러리. 최근 60개. 썸네일은 픽셀화되어 있으며 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다.",
   },
 
   // ── Search ──
@@ -1707,6 +1707,11 @@ export const T = {
     mn: "Таны reveal түвшнээс дээш — түгжээтэй",
     en: "Above your reveal level — locked",
     kr: "권한 수준 초과 — 잠김",
+  },
+  face_masked_hint: {
+    mn: "Пикселжүүлсэн зураг — нүүрийг зөвхөн батлагдсан reveal-ээр харна",
+    en: "Pixelated preview — the face is only shown through an approved reveal",
+    kr: "픽셀화된 미리보기 — 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다",
   },
 
   // ── Human review queue (/review) ──

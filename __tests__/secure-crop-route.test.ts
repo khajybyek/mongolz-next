@@ -1,9 +1,13 @@
 /**
  * HTTP-level tests for /api/faces/[id]/secure-crop — the single endpoint every
  * gallery goes through (ADR 0009 / Tier 2). Auth, storage and the ML upstream
- * are mocked at the module boundary; the route code itself runs for real.
+ * are mocked at the module boundary; the route code itself runs for real —
+ * including the server-side pixelation (sharp is NOT mocked), so these tests
+ * prove what bytes actually leave the server.
  */
 import { NextRequest, NextResponse } from "next/server";
+import sharp from "sharp";
+import { FACE_MASK_GRID } from "@/lib/face-crop-mask";
 
 type FaceRow = { image_path: string; crop_sealed: boolean } | null;
 
@@ -55,6 +59,55 @@ jest.mock("@/lib/supabase/server", () => ({
 
 const FACE = "11111111-2222-4333-8444-555555555555";
 
+/**
+ * A crop full of fine detail: deterministic pseudo-random noise, so the
+ * standard deviation inside any small block is high (~70 grey levels).
+ */
+async function detailedJpeg(width: number, height: number): Promise<Uint8Array> {
+  const px = Buffer.alloc(width * height * 3);
+  let x = 12345;
+  for (let i = 0; i < px.length; i++) {
+    x = (x * 1103515245 + 12345) >>> 0;
+    px[i] = x >>> 24;
+  }
+  return new Uint8Array(await sharp(px, { raw: { width, height, channels: 3 } }).jpeg({ quality: 95 }).toBuffer());
+}
+
+/**
+ * Mean per-channel standard deviation inside `cell`×`cell` blocks (a 1 px
+ * margin is skipped so JPEG ringing at block edges is not counted).
+ */
+async function blockDetail(bytes: Uint8Array, cell: number): Promise<{ width: number; height: number; meanStd: number }> {
+  const { data, info } = await sharp(bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const { width, height, channels } = info;
+  const stds: number[] = [];
+  for (let by = 0; by + cell <= height; by += cell) {
+    for (let bx = 0; bx + cell <= width; bx += cell) {
+      for (let c = 0; c < channels; c++) {
+        const vals: number[] = [];
+        for (let y = by + 1; y < by + cell - 1; y++) {
+          for (let x = bx + 1; x < bx + cell - 1; x++) vals.push(data[(y * width + x) * channels + c]);
+        }
+        const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+        stds.push(Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / vals.length));
+      }
+    }
+  }
+  return { width, height, meanStd: stds.reduce((a, b) => a + b, 0) / stds.length };
+}
+
+/** Assert `out` is the pixelated version of `src` (64×64 → 8 px cells). */
+async function expectMasked(out: Uint8Array, src: Uint8Array) {
+  expect(Buffer.from(out).equals(Buffer.from(src))).toBe(false);
+  const cell = 64 / FACE_MASK_GRID;
+  const before = await blockDetail(src, cell);
+  const after = await blockDetail(out, cell);
+  expect(after.width).toBe(64);
+  expect(after.height).toBe(64);
+  expect(before.meanStd).toBeGreaterThan(40); // the source really has detail
+  expect(after.meanStd).toBeLessThan(3); // one flat colour per 8×8 cell
+}
+
 function call(id: string) {
   // Route modules read env at import time → set before requiring.
   process.env.NEXT_PUBLIC_ML_SERVICE_URL = "https://ml.test";
@@ -98,28 +151,55 @@ describe("GET /api/faces/[id]/secure-crop", () => {
     expect((await call(FACE)).status).toBe(404);
   });
 
-  it("streams a legacy plaintext crop from storage without calling ML", async () => {
+  it("serves a legacy plaintext crop from storage PIXELATED, without calling ML", async () => {
+    const src = await detailedJpeg(64, 64);
     state.face = { image_path: "cam/legacy.jpg", crop_sealed: false };
-    state.storageBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    state.storageBytes = src;
     const res = await call(FACE);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("image/jpeg");
     expect(res.headers.get("cache-control")).toContain("private");
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(state.storageBytes);
+    expect(res.headers.get("x-face-mask")).toBe(`pixelate-${FACE_MASK_GRID}`);
+    await expectMasked(new Uint8Array(await res.arrayBuffer()), src);
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it("proxies a sealed crop through ML with the caller's reveal_level", async () => {
+  it("proxies a sealed crop through ML with the caller's reveal_level and pixelates the decrypt", async () => {
+    const src = await detailedJpeg(64, 64);
     state.face = { image_path: "cam/sealed.jpg", crop_sealed: true };
     state.level = 2;
     (global.fetch as jest.Mock).mockResolvedValue(
-      new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/jpeg" } }),
+      new Response(src as BlobPart, { status: 200, headers: { "content-type": "image/jpeg" } }),
     );
     const res = await call(FACE);
     expect(res.status).toBe(200);
     const [url, init] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
     expect(url).toBe(`https://ml.test/face/${FACE}/secure-crop?level=2`);
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect(res.headers.get("x-face-mask")).toBe(`pixelate-${FACE_MASK_GRID}`);
+    await expectMasked(new Uint8Array(await res.arrayBuffer()), src);
+  });
+
+  it("never returns the source when it cannot be masked (fail closed)", async () => {
+    state.face = { image_path: "cam/sealed.jpg", crop_sealed: true };
+    const garbage = new Uint8Array([0xff, 0xd8, 0xff, 0xd9, 1, 2, 3]);
+    (global.fetch as jest.Mock).mockResolvedValue(new Response(garbage as BlobPart, { status: 200 }));
+    const res = await call(FACE);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("content-type")).toContain("application/json");
+    expect(await res.json()).toMatchObject({ code: "CROP_MASK_FAILED" });
+
+    state.face = { image_path: "cam/legacy.jpg", crop_sealed: false };
+    state.storageBytes = garbage;
+    expect((await call(FACE)).status).toBe(503);
+  });
+
+  it("refuses an oversized upstream crop instead of buffering it", async () => {
+    state.face = { image_path: "cam/sealed.jpg", crop_sealed: true };
+    (global.fetch as jest.Mock).mockResolvedValue(
+      new Response(new Uint8Array(6 * 1024 * 1024) as BlobPart, { status: 200 }),
+    );
+    expect((await call(FACE)).status).toBe(502);
   });
 
   it.each([undefined, null, "0", -1, 100, 0.5, NaN])("denies malformed authority %p without decrypting", async (level) => {

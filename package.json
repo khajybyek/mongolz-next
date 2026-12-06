@@ -73,6 +73,7 @@
     "react-server-dom-turbopack": "^19.3.0",
     "react-server-dom-webpack": "^19.3.0",
     "recharts": "^2.15.0",
+    "sharp": "^0.35.5",
     "tailwind-merge": "^2.5.5",
     "web-push": "^3.6.7",
     "web-vitals": "^6.2.2",

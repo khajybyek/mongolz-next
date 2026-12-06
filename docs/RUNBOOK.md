@@ -487,21 +487,22 @@ unaffected by this table. What follows is what a **logged-in browser session**
 
 | Bucket | `authenticated` may | How the app actually reads it |
 |---|---|---|
-| `faces` | nothing (restrictive fence) | `/api/faces/[id]/secure-crop` → reveal_level gate + `FACE_CROP_VIEWED` audit row; `components/face-thumb.tsx` renders that route |
+| `faces` | nothing (restrictive fence) | `/api/faces/[id]/secure-crop` → reveal_level gate + `FACE_CROP_VIEWED` audit row, then **pixelated server-side** (`lib/face-crop-mask.ts`, 8 cells on the long side) — unmasked crop pixels never reach the browser; `components/face-thumb.tsx` renders that route |
 | `revealed` | nothing (restrictive fence, since 20260907100000) | `/api/reveal/[jobId]/output` → job authority + fresh re-auth |
 | `recordings` | SELECT of `recordings.storage_path` only, admin **or** viewer, and only for cameras the user may see | `/playback/[id]` signs the baked artifact; `on_demand` recordings stream through `/api/recordings/[id]/view` → ML |
 | `suspects` | admin: read + write + delete | `/suspects` pages sign and upload enrolment photos with the user-scoped client; deleting a suspect removes its photo with the service role |
-| `alert-screenshots` | admin: read | `/suspects/[id]` signs the latest alert screenshot |
+| `alert-screenshots` | nothing (restrictive fence, since 20261206110000) | not read by the app — the pipeline never writes it; an alert's picture is its `face_id` crop through `/api/faces/[id]/secure-crop` |
 | `branding` | public read of `logo.png`, `logo-text.svg`, `favicon.png`, `apple-icon.png`; admin write | public bucket, served straight to the browser |
 
 Encrypted originals (`recordings.original_path`, `<face>.enc`) are not in that
 table on purpose: only the ML service decrypts, so only the ML service reads
 them.
 
-**Verify (read-only).** After the migration the table holds seven permissive
+**Verify (read-only).** After the migration the table holds six permissive
 policies — `storage: operator read recordings (permission aware)`,
-`storage: admin suspects`, `storage: admin read alert screenshots`, and the
-four pre-existing `branding_*` ones — plus two restrictive fences:
+`storage: admin suspects`, and the four pre-existing `branding_*` ones
+(`storage: admin read alert screenshots` was dropped by 20261206110000) — plus
+the restrictive fences:
 
 ```bash
 supabase db query --linked "select policyname, permissive, roles::text, cmd \
@@ -509,8 +510,8 @@ supabase db query --linked "select policyname, permissive, roles::text, cmd \
   order by permissive desc, policyname;"
 ```
 
-Expect the two `RESTRICTIVE` rows (`bucket_id <> 'faces'`, `bucket_id <>
-'revealed'`) and **no** policy whose `qual` is a bare `private.is_admin()`
+Expect the `RESTRICTIVE` rows (`bucket_id <> 'faces'`, `bucket_id <>
+'revealed'`, `bucket_id <> 'alert-screenshots'`, plus the second-factor fence) and **no** policy whose `qual` is a bare `private.is_admin()`
 with no `bucket_id` test. The code side is asserted in CI:
 
 ```bash
