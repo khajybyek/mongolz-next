@@ -80,7 +80,7 @@ const sections = [
       {
         label: "Reveal approval",
         value:
-          "4-eyes (ADR 0003): a reveal runs only after a second admin approves it on /reveal-approvals — enforced by the web, a CHECK constraint and claim_reveal_job(), which also requires the requester's REVEAL_REQUEST and the approver's REVEAL_APPROVE audit rows (written before the job is created / queued; 20261206120000). Face thumbnails everywhere are pixelated on the server; the unmasked face is only in an approved reveal's output. Exception (owner decision 2026-09-30, ADR 0003 amendment; switched off by default since 20261206120000): when armed, the super admin's own reveal runs at once, with a TOTP step-up (a password is refused), audit rows REVEAL_REQUEST + REVEAL_SUPER_ADMIN_SELF_APPROVED written before the job exists and a real-time push + Telegram notice to the other admins; a DB trigger refuses such a job for anyone else and the claim re-checks super admin + kill switch (private.security_settings.super_admin_self_reveal) and the audit row at run time",
+          "4-eyes (ADR 0003): a reveal runs only after a second admin approves it on /reveal-approvals — enforced by the web, a CHECK constraint and claim_reveal_job(), which also requires the requester's REVEAL_REQUEST and the approver's REVEAL_APPROVE audit rows, matched by audit_log.subject_id = the job (written before the job is created / queued; 20261206120000, 20261207120000). Face thumbnails everywhere are pixelated on the server; the unmasked face is only in an approved reveal's output. Exception (owner decision 2026-09-30, ADR 0003 amendment; switched off by default since 20261206120000): when armed, the super admin's own reveal runs at once, with a TOTP step-up (a password is refused), audit rows REVEAL_REQUEST + REVEAL_SUPER_ADMIN_SELF_APPROVED written before the job exists and a real-time push + Telegram notice to the other admins; a DB trigger refuses such a job for anyone else and the claim re-checks super admin + kill switch (private.security_settings.super_admin_self_reveal) and the audit row at run time",
       },
       { label: "Rate limiting", value: "5 step-up attempts/min, 5 TOTP login failures/15 min, 20 reveals/hour (audit_log based)" },
       { label: "Headers", value: "CSP nonce, HSTS, X-Frame-Options DENY, CORP" },
@@ -124,7 +124,7 @@ const sections = [
       { label: "alerts", value: "Suspect match events + workflow state (new/acknowledged/closed)" },
       { label: "recordings", value: "Encrypted MP4 metadata + blur_strategy (baked | on_demand)" },
       { label: "reveal_jobs", value: "Selective reveal queue with 4-eyes approval columns (approval_required = false marks the super admin's own reveal)" },
-      { label: "audit_log", value: "Hash-chain append-only audit trail (UPDATE/DELETE rejected by trigger)" },
+      { label: "audit_log", value: "Hash-chain append-only audit trail (UPDATE/DELETE rejected by trigger; rows since 20261207120000 hashed with an unambiguous length-prefixed encoding, hash_version 2)" },
       { label: "clusters", value: "Face clustering results" },
     ],
   },

@@ -35,7 +35,15 @@ Reveal is a **two-admin workflow**:
    request is the one exception — see the Amendment below.)
 
 Both A's request and B's decision are written to `audit_log` with
-hash-chain enforcement (ADR 0004).
+hash-chain enforcement (ADR 0004). Since 20261206120000 the web writes
+A's `REVEAL_REQUEST` row before the job row exists and B's
+`REVEAL_APPROVE` row before the job moves to `queued`, and
+`claim_reveal_job()` starts a 4-eyes job only while both exist — the
+request by `requested_by`, the approval by `approved_by`. Since
+20261207120000 the claim finds them by `audit_log.subject_id = job id`
+(a typed column the web sets on every ledger row), not by the readable
+`job <id> · …` detail, and browser tokens hold no write privilege on
+`audit_log`, so only the server can create a row the claim accepts.
 
 ## Consequences
 
@@ -90,8 +98,9 @@ How it is built (all three former 4-eyes layers changed, nothing else):
    self-approved row whose requester is **still** the super admin (re-checked
    at claim time, so a demotion between request and run stops the job) while
    the kill switch is **still** on **and** whose
-   `REVEAL_SUPER_ADMIN_SELF_APPROVED` ledger row (by the requester, detail
-   starting `job <id> `) already exists. Scope, reason, reveal level,
+   `REVEAL_SUPER_ADMIN_SELF_APPROVED` ledger row (by the requester, naming
+   the job — by its `job <id> ` detail prefix until 20261207120000, by
+   `subject_id` since) already exists. Scope, reason, reveal level,
    attempts and lease checks are unchanged.
 
 A new BEFORE INSERT/UPDATE trigger, `guard_reveal_self_approval`, refuses

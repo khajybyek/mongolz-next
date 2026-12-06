@@ -101,7 +101,10 @@ outside the EU, so the Art. 44 basis for EU subjects is unchanged.
 - Second admin approves at `/reveal-approvals` (approver ≠ requester)
 - `reveal_job.run()` refuses any status outside {queued, approved, processing}
 - Every reveal logs requester + approver + scope (time window + face ids) to
-  the audit hash-chain
+  the audit hash-chain; the `REVEAL_REQUEST` / `REVEAL_APPROVE` rows are
+  written before the job is created / queued and `claim_reveal_job()` runs a
+  job only while both exist, matched by `audit_log.subject_id` = the job id
+  (20261206120000, 20261207120000)
 - **Exception (owner decision, [ADR 0003 amendment](docs/adr/0003-four-eyes-reveal-approval.md#amendment--2026-09-30-the-super-admin-reveals-without-a-second-admin)):**
   the super admin's own reveal is inserted `queued`, `approval_required = false`,
   approved by the requester, and starts at once. It needs a TOTP step-up (not a
@@ -248,7 +251,7 @@ to stay within Vercel's 4.5 MB body cap on Hobby.
 | 7. 4-eyes reveal | approver ≠ requester, defended at 3 layers (web, CHECK, claim RPC); the one exception is the super admin's own reveal (ADR 0003 amendment) — DB trigger + claim-time re-check, TOTP step-up, audit row, real-time notice, kill switch |
 | 8. Reveal authority | hash-chain `K_index` forward-only (ADR 0009) — settable from `/users`; an admin cannot change their own level nor grant a level below their own (closed in `f341c2f`). Every profile is still level 0 (checked 2026-09-23) |
 | 9. Crops encrypt-only | new faces never upload a plaintext crop to Storage (Tier 2) |
-| 10. Audit hash-chain | tamper-evident; `verify_audit_chain()` SQL helper. Covers every privileged mutation, every auth/step-up event, and the personal-data read paths (sealed-crop decrypt, playback view, live-stream playlist, 1:N search, re-id trail, alert CSV export, reveal-output download — `lib/audit.ts`), collapsed to one row per user per object per 5 min. Does **not** cover page views, dashboard aggregates, HLS segments, the audit-log CSV export, or direct PostgREST reads — those reads are now gated by the data-tier second factor (row 16), but they are still not recorded |
+| 10. Audit hash-chain | tamper-evident; `verify_audit_chain()` SQL helper; head anchored daily outside the DB (RFC 3161). Rows since 2026-12-07 use hash version 2 (length-prefixed fields covering every column — ADR 0004 amendment); older rows keep the `concat_ws('\|')` formula, which omits `ip`/`id`. Only the server writes rows (no browser write grant). Covers every privileged mutation, every auth/step-up event, and the personal-data read paths (sealed-crop decrypt, playback view, live-stream playlist, 1:N search, re-id trail, alert CSV export, reveal-output download — `lib/audit.ts`), collapsed to one row per user per object per 5 min. Does **not** cover page views, dashboard aggregates, HLS segments, the audit-log CSV export, or direct PostgREST reads — those reads are now gated by the data-tier second factor (row 16), but they are still not recorded |
 | 11. Storage RLS | every data bucket private (`recordings`, `faces`, `suspects`, `revealed`, `alert-screenshots`); `branding` is public by design (logo + icons only); signed URLs ≤30min where needed |
 | 12. CSP + nonce | strict; violations forwarded to Sentry via `/api/csp-report` |
 | 13. FastAPI `/docs` | disabled in production (`ALLOW_API_DOCS=1` to re-enable) |

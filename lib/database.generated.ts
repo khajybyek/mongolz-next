@@ -206,10 +206,12 @@ export type Database = {
           action: string
           created_at: string
           detail: string | null
+          hash_version: number
           id: number
           ip: unknown
           prev_hash: string | null
           row_hash: string | null
+          subject_id: string | null
           user_email: string | null
           user_id: string | null
         }
@@ -217,10 +219,12 @@ export type Database = {
           action: string
           created_at?: string
           detail?: string | null
+          hash_version?: number
           id?: number
           ip?: unknown
           prev_hash?: string | null
           row_hash?: string | null
+          subject_id?: string | null
           user_email?: string | null
           user_id?: string | null
         }
@@ -228,10 +232,12 @@ export type Database = {
           action?: string
           created_at?: string
           detail?: string | null
+          hash_version?: number
           id?: number
           ip?: unknown
           prev_hash?: string | null
           row_hash?: string | null
+          subject_id?: string | null
           user_email?: string | null
           user_id?: string | null
         }

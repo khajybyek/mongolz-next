@@ -415,9 +415,11 @@ declare
   p text;
   offenders text[] := '{}';
 begin
+  -- audit_log since 20261207120000: a browser token must not write ledger
+  -- rows (claim_reveal_job() trusts REVEAL_* rows by action + subject_id).
   foreach t in array array['cameras','retention_policies','camera_permissions','push_subscriptions',
                            'webauthn_credentials','suspects','privacy_zones',
-                           'masking_schedules','recording_privacy_spans'] loop
+                           'masking_schedules','recording_privacy_spans','audit_log'] loop
     foreach r in array array['anon','authenticated'] loop
       foreach p in array array['INSERT','UPDATE','DELETE','TRUNCATE'] loop
         if has_table_privilege(r, 'public.' || t, p) then
@@ -468,6 +470,10 @@ begin
   if b_id <= a_id then raise exception 'audit ids are not increasing (% then %)', a_id, b_id; end if;
   if b_prev is distinct from a_hash then raise exception 'row B is not linked to row A'; end if;
   if a_hash !~ '^[0-9a-f]{64}$' then raise exception 'row_hash is not a sha256 hex digest'; end if;
+  -- New rows are hashed with the length-prefixed v2 encoding (20261207120000).
+  if (select hash_version from public.audit_log where id=a_id) is distinct from 2::smallint then
+    raise exception 'new audit row was not stamped hash_version 2';
+  end if;
   if (select count(*) from public.verify_audit_chain()) <> 0 then
     raise exception 'verify_audit_chain reports a clean two-row chain as broken';
   end if;
