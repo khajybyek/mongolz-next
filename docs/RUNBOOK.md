@@ -652,6 +652,40 @@ supervisor tick that will act on it; `null` until the drop has been noticed).
 `/live` and `/grid` show it as "Reconnecting — next try at HH:mm (KST)" to
 anyone who may list the camera.
 
+### Camera access grants (default-deny since 20261207100000)
+
+A non-admin sees a camera — its list entry, `camera_health()`, recordings and
+their storage objects, privacy spans, schedule windows and live video — only
+when a `camera_permissions` row names them for that camera
+(`private.user_can_see_camera()`). Admins see every camera; auditors none; a
+row for another user grants nothing; `view` and `operate` grant the same. A
+recording without a camera (browser upload, deleted camera) is visible to
+admins and to the uploader named in `upload_jobs`. A viewer with nothing
+shared sees "No camera has been shared with you — ask an administrator" on
+`/playback`, `/grid`, `/wall`, `/live` and the dashboard.
+
+**Grant access:** `/cameras` → the camera's "Live: …" badge (or open
+`/cameras/<id>/permissions`) → pick the viewer → `View` → Grant. A TOTP
+step-up is asked for; the grant writes `CAM_PERM_GRANT` to the audit log and
+notifies the other admins. Only viewers are offered (admins see everything,
+auditors never see camera video). **Revoke:** one confirmation, no step-up,
+`CAM_PERM_REVOKE`. Grant through the page, not with SQL: a direct insert
+skips the step-up, the audit row and the notification.
+
+```sql
+-- Who may see which camera (read-only)
+select c.name as camera, p.email, p.role, cp.permission, cp.created_at
+  from public.camera_permissions cp
+  join public.cameras c on c.id = cp.camera_id
+  join public.profiles p on p.id = cp.user_id
+ order by c.name, p.email;
+```
+
+**Rollback** (re-opens every camera without rows to every operator): the SQL
+is in the header of
+`supabase/migrations/20261207100000_camera_visibility_default_deny.sql`.
+Prefer granting the cameras a viewer needs.
+
 ### Privacy schedules (ADR 0012)
 
 Since 2026-09-28 each camera's schedule decides whether faces are

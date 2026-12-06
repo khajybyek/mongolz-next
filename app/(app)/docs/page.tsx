@@ -61,6 +61,11 @@ const sections = [
           "RLS on all 23 public tables (46 policies over 22 of them; retention_deletion_queue is policy-less = service-role only). Roles: admin / viewer / auditor, plus the DB-locked super-admin flag and reveal_level 0–99 (ADR 0009)",
       },
       {
+        label: "Camera visibility",
+        value:
+          "Default-deny (migration 20261207100000, private.user_can_see_camera): admins see every camera; a viewer sees a camera — list entry, camera_health, recordings and their storage objects, privacy spans, schedule windows and live video — only with a camera_permissions row naming them (view and operate grant the same); a row for another user grants nothing; auditors see no camera. A recording without a camera (browser upload, deleted camera) is visible to admins and to the uploader recorded in upload_jobs. Grant per camera on /cameras/<id>/permissions (TOTP step-up); a viewer with nothing shared is told to ask an admin",
+      },
+      {
         label: "Encryption",
         value:
           "AES-256-GCM per recording (HKDF-derived keys), server-side at rest — the ML service holds the master key and decrypts to render. Not end-to-end",
@@ -174,7 +179,7 @@ const sections = [
       {
         label: "Access",
         value:
-          "Authenticated session, an enabled camera, and admin or an explicit camera_permissions grant on the playlist and every segment; each view writes STREAM_VIEWED and each refusal STREAM_DENIED. Grant access per camera on /cameras/<id>/permissions. Stricter than lists, camera health and playback, which stay default-allow: a camera with no grants is listed to every operator but its live video is admin-only — /cameras shows \"Live: admins only\" and viewers see a locked tile on /grid, /wall and /live instead of a stream error",
+          "Authenticated session, an enabled camera, and admin or an explicit camera_permissions grant on the playlist and every segment; each view writes STREAM_VIEWED and each refusal STREAM_DENIED (a camera hidden from the caller answers 403 camera_not_authorized, recorded only when the camera exists). Grant access per camera on /cameras/<id>/permissions. The same rule as lists, camera health and playback (default-deny): a camera with no grants is admin-only everywhere — /cameras shows \"Live: admins only\", and a tile whose grant could not be read stays locked on /grid, /wall and /live instead of failing with a stream error",
       },
       { label: "Grid view", value: "/grid — auto / 1 / 2×2 / 3×3 / 4×4 with paging (2 columns on phones)" },
     ],

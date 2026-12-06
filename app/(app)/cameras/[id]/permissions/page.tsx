@@ -143,9 +143,9 @@ export default async function CameraPermissionsPage({
                               </span>
                             ))}
                           </div>
-                          {/* Auditors never reach the stream gateway: this row
-                              gives no live video, it only keeps the camera
-                              restricted to the listed users. */}
+                          {/* Auditors never see camera video (the helper and
+                              the stream gateway both refuse the role), so a
+                              legacy auditor row grants nothing at all. */}
                           {noLive && (
                             <p className="text-2xs text-text-muted mt-1" title={t("perm_auditor_no_live_tip")}>
                               {t("perm_auditor_no_live")}
@@ -170,8 +170,9 @@ export default async function CameraPermissionsPage({
         </div>
 
         <div className="space-y-4">
-          {/* The two access levels differ on purpose (lib/live-access.ts):
-              the rows here decide both, but "no rows" means opposite things. */}
+          {/* The rows here decide who sees the camera at all (lists, health,
+              playback — default-deny since migration 20261207100000) and who
+              watches it live (lib/live-access.ts): one rule, explained twice. */}
           <div className="card space-y-2 text-xs leading-relaxed text-text-soft">
             <h3 className="text-sm font-semibold text-text flex items-center gap-1.5">
               <Info className="w-3.5 h-3.5 text-accent" aria-hidden />

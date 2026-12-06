@@ -31,13 +31,15 @@ async function audit(action: string, detail: string, userId: string, userEmail: 
 }
 
 /**
- * A camera_permissions row is what lets a non-admin stream the live feed
- * (since 2026-09-08). Live frames are masked since 2026-09-20, but only as
- * well as the detector finds faces, so granting one is still a disclosure
- * decision: it needs
- * the second factor, not just a (possibly stolen) session. Revoking only ever
- * narrows live access and needs no step-up, so a defender is never slowed
- * down by a second factor (the page asks one plain confirmation).
+ * A camera_permissions row is what lets a non-admin see a camera at all: its
+ * list entry, health and recordings (default-deny since migration
+ * 20261207100000) and its live feed (since 2026-09-08). Live frames are
+ * masked since 2026-09-20, but only as well as the detector finds faces, so
+ * granting one is still a disclosure decision: it needs the second factor,
+ * not just a (possibly stolen) session. Revoking only ever narrows access —
+ * removing a camera's last row no longer reopens it to every operator — and
+ * needs no step-up, so a defender is never slowed down by a second factor
+ * (the page asks one plain confirmation).
  *
  * One person holds at most one row per camera. Both kinds grant the same
  * access today, so a second row only made the list show the user twice and
