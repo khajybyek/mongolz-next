@@ -11,7 +11,7 @@
  * (public.super_admin_self_reveal_allowed) decides; the SQL side is covered
  * by supabase/tests/super_admin_reveal.test.sql.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -169,6 +169,7 @@ import {
   selfApprovalAuditDetail,
 } from "@/lib/reveal-self-approval";
 import { revealStartRefusal } from "@/lib/reveal-errors";
+import { REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
 import {
   defaultRevealStepUpFactor,
   revealStepUpFactors,
@@ -442,7 +443,10 @@ describe("POST /api/reveal/start — kill switch off, and every other admin", ()
     expect(mlTrigger).not.toHaveBeenCalled();
     expect(securityEvent).not.toHaveBeenCalled();
     expect(notifyRequested).toHaveBeenCalledWith(expect.objectContaining({ requesterId: SUPER.id, method: "suspect" }));
-    expect(auditRows()).toEqual([expect.objectContaining({ action: "REVEAL_REQUEST", detail: expect.stringContaining("awaiting 4-eyes approval") })]);
+    expect(auditRows()).toEqual([expect.objectContaining({
+      action: "REVEAL_REQUEST",
+      detail: expect.stringMatching(new RegExp(`^job ${String(job!.id)} .*awaiting 4-eyes approval`)),
+    })]);
   }
 
   it("kill switch off: the super admin's request waits for a second admin", async () => {
@@ -478,6 +482,71 @@ describe("POST /api/reveal/start — kill switch off, and every other admin", ()
     expect(res.status).toBe(200);
     expectPending(await res.json());
     expect(mock.rpcCalls).toEqual([]);
+  });
+});
+
+describe("POST /api/reveal/start — the 4-eyes ledger comes first (20261206120000)", () => {
+  // claim_reveal_job() now runs a 4-eyes job only while the requester's
+  // REVEAL_REQUEST row (and the approver's REVEAL_APPROVE row) naming it exist.
+  beforeEach(() => {
+    mock.isSuperAdmin = false;
+  });
+
+  it("commits REVEAL_REQUEST, named by the pre-generated job id, before the job row", async () => {
+    const res = await start();
+    expect(res.status).toBe(200);
+    const { job_id } = await res.json();
+    expect(mock.ops.slice(0, 2)).toEqual(["audit_log:insert", "reveal_jobs:insert"]);
+    expect(jobInserts()[0]!.id).toBe(job_id);
+    const [row] = auditRows();
+    expect(row).toEqual(expect.objectContaining({ action: "REVEAL_REQUEST", user_id: SUPER.id }));
+    expect(String(row!.detail).startsWith(`job ${job_id} `)).toBe(true);
+    expect(REVEAL_LEDGER_ACTIONS.REQUEST).toBe("REVEAL_REQUEST");
+  });
+
+  it("an unwritable audit log refuses the request and inserts nothing", async () => {
+    mock.auditError = { message: "audit offline" };
+    const res = await start();
+    expect(res.status).toBe(503);
+    expect((await res.json()).code).toBe("AUDIT_UNAVAILABLE");
+    expect(jobInserts()).toEqual([]);
+    expect(mock.ops).toEqual(["audit_log:insert"]);
+    expect(notifyRequested).not.toHaveBeenCalled();
+  });
+
+  it("a job insert refused by the database corrects the ledger", async () => {
+    mock.jobInsertErrors = ["23514"];
+    const res = await start();
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBe("START_FAILED");
+    const jobId = jobInserts()[0]!.id;
+    expect(auditRows().map((r) => r.action)).toEqual(["REVEAL_REQUEST", "REVEAL_REQUEST_ABORTED"]);
+    expect(auditRows()[1]!.detail).toBe(`job ${jobId} · not created (23514) · nothing to approve`);
+    expect(notifyRequested).not.toHaveBeenCalled();
+  });
+
+  it("an insert with an unknown outcome says so: the row, if any, still waits for approval", async () => {
+    mock.jobInsertErrors = [""];
+    const res = await start();
+    expect(res.status).toBe(500);
+    const jobId = jobInserts()[0]!.id;
+    expect(auditRows()[1]).toEqual(expect.objectContaining({
+      action: REVEAL_LEDGER_ACTIONS.REQUEST_ABORTED,
+      detail: `job ${jobId} · creation unconfirmed · if the row exists it stays pending approval`,
+    }));
+    // Nothing to cancel: a pending_approval row cannot run without a second admin.
+    expect(mock.updates).toEqual([]);
+  });
+
+  it("a self-approval refused by the database leaves a REVEAL_REQUEST the 4-eyes claim accepts", async () => {
+    mock.isSuperAdmin = true;
+    mock.jobInsertErrors = ["42501"];
+    const res = await start();
+    expect(res.status).toBe(200);
+    const { job_id } = await res.json();
+    const request = auditRows().find((r) => r.action === "REVEAL_REQUEST")!;
+    expect(String(request.detail).startsWith(`job ${job_id} `)).toBe(true);
+    expect(revealLedgerDetail(job_id, "x")).toBe(`job ${job_id} · x`);
   });
 });
 
@@ -523,6 +592,30 @@ describe("lib/reveal-self-approval", () => {
     expect(claim).toContain(`ledger.action = '${SELF_APPROVED_AUDIT_ACTION}'`);
     expect(claim).toContain("ledger.user_id = job.requested_by");
     expect(claim).toContain("starts_with(ledger.detail, 'job ' || job.id::text || ' ')");
+  });
+
+  it("the latest claim (20261206120000) also requires both 4-eyes ledger rows, under the web's action names", () => {
+    const dir = join(__dirname, "..", "supabase", "migrations");
+    const migration = readFileSync(join(dir, "20261206120000_reveal_ledger_required.sql"), "utf8");
+    // No later migration may redefine the claim without updating this test.
+    const later = readdirSync(dir)
+      .filter((f) => /^\d{14}_.+\.sql$/.test(f) && f > "20261206120000_reveal_ledger_required.sql")
+      .filter((f) => readFileSync(join(dir, f), "utf8").includes("function public.claim_reveal_job"));
+    expect(later).toEqual([]);
+
+    const claim = migration.slice(migration.indexOf("create or replace function public.claim_reveal_job"));
+    expect(claim).toContain(`request_row.action = '${REVEAL_LEDGER_ACTIONS.REQUEST}'`);
+    expect(claim).toContain("request_row.user_id = job.requested_by");
+    expect(claim).toContain("starts_with(request_row.detail, 'job ' || job.id::text || ' ')");
+    expect(claim).toContain(`approval_row.action = '${REVEAL_LEDGER_ACTIONS.APPROVE}'`);
+    expect(claim).toContain("approval_row.user_id = job.approved_by");
+    expect(claim).toContain("starts_with(approval_row.detail, 'job ' || job.id::text || ' ')");
+    // The self-approval branch is unchanged.
+    expect(claim).toContain(`ledger.action = '${SELF_APPROVED_AUDIT_ACTION}'`);
+    // The prefix the web writes is the prefix the claim matches.
+    expect(revealLedgerDetail("j-1", "x").startsWith("job j-1 ")).toBe(true);
+    // Self-reveal is off by default.
+    expect(migration).toMatch(/alter column super_admin_self_reveal set default false/);
   });
 });
 

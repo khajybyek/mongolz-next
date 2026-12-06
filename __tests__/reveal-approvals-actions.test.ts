@@ -15,7 +15,11 @@ type Job = Record<string, unknown>;
 const mockDb = {
   job: null as Job | null,
   casRows: [{ id: JOB }] as Array<{ id: string }> | null,
-  casError: null as { message: string } | null,
+  casError: null as { message: string; code?: string } | null,
+  /** Error returned by audit_log inserts (null = written). */
+  auditError: null as { message: string } | null,
+  /** "table:op" in call order. */
+  ops: [] as string[],
   fromCalls: [] as string[],
   updates: [] as Array<{ patch: Record<string, unknown>; filters: Array<[string, unknown]> }>,
   audits: [] as Array<Record<string, unknown>>,
@@ -59,13 +63,21 @@ jest.mock("@/lib/supabase/server", () => ({
     from: (table: string) => {
       mockDb.fromCalls.push(table);
       if (table === "audit_log") {
-        return { insert: async (row: Record<string, unknown>) => void mockDb.audits.push(row) };
+        return {
+          insert: async (row: Record<string, unknown>) => {
+            mockDb.ops.push("audit_log:insert");
+            if (mockDb.auditError) return { error: mockDb.auditError };
+            mockDb.audits.push(row);
+            return { error: null };
+          },
+        };
       }
       return {
         select: () => ({
           eq: () => ({ maybeSingle: async () => ({ data: mockDb.job, error: null }) }),
         }),
         update: (patch: Record<string, unknown>) => {
+          mockDb.ops.push(`${table}:update`);
           const entry = { patch, filters: [] as Array<[string, unknown]> };
           mockDb.updates.push(entry);
           const chain = {
@@ -111,6 +123,8 @@ beforeEach(() => {
   mockDb.job = validJob();
   mockDb.casRows = [{ id: JOB }];
   mockDb.casError = null;
+  mockDb.auditError = null;
+  mockDb.ops = [];
   mockDb.fromCalls = [];
   mockDb.updates = [];
   mockDb.audits = [];
@@ -126,7 +140,7 @@ const REASON = "Not proportionate to the case";
 describe.each([
   ["approve", () => approveRevealAction(JOB)],
   ["reject", () => rejectRevealAction(JOB, REASON)],
-] as const)("%sRevealAction", (_name, run) => {
+] as const)("%sRevealAction", (name, run) => {
   it("asks for step-up before reading anything", async () => {
     mockAuth.reauth = { error: "REAUTH_REQUIRED" };
     expect(await run()).toEqual({ error: "REAUTH_REQUIRED" });
@@ -166,7 +180,11 @@ describe.each([
     mockDb.casRows = [];
     expect(await run()).toEqual({ error: "ALREADY_DECIDED" });
     expect(mockDb.updates[0]!.filters).toEqual([["id", JOB], ["status", "pending_approval"]]);
-    expect(mockDb.audits).toEqual([]);
+    // Approve wrote its ledger row before the CAS and corrects it; reject
+    // writes only after a successful transition.
+    expect(mockDb.audits.map((a) => a.action)).toEqual(
+      name === "approve" ? ["REVEAL_APPROVE", "REVEAL_APPROVE_ABORTED"] : [],
+    );
     expect(mockNotify).not.toHaveBeenCalled();
   });
 
@@ -200,6 +218,40 @@ describe("approveRevealAction", () => {
     expect(mockNotify).toHaveBeenCalledWith(expect.objectContaining({ jobId: JOB, approved: true, requesterId: REQUESTER }));
   });
 
+  it("commits the REVEAL_APPROVE row (job <id> prefix, by the approver) BEFORE the job can become queued", async () => {
+    expect(await approveRevealAction(JOB)).toEqual({ ok: true });
+    expect(mockDb.ops.slice(0, 2)).toEqual(["audit_log:insert", "reveal_jobs:update"]);
+    const [row] = mockDb.audits;
+    expect(row).toMatchObject({ action: "REVEAL_APPROVE", user_id: ADMIN.id });
+    expect(String(row!.detail).startsWith(`job ${JOB} `)).toBe(true);
+  });
+
+  it("refuses the approval when the ledger cannot be written: nothing is queued", async () => {
+    mockDb.auditError = { message: "audit offline" };
+    const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(await approveRevealAction(JOB)).toEqual({ error: "AUDIT_UNAVAILABLE" });
+    spy.mockRestore();
+    expect(mockDb.updates).toEqual([]);
+    expect(mockMl.trigger).not.toHaveBeenCalled();
+    expect(mockNotify).not.toHaveBeenCalled();
+  });
+
+  it("corrects the ledger when the database refuses the CAS (SQLSTATE), but not when the outcome is unknown", async () => {
+    const spy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    mockDb.casError = { message: "check violated", code: "23514" };
+    expect(await approveRevealAction(JOB)).toEqual({ error: "DB" });
+    expect(mockDb.audits.map((a) => a.action)).toEqual(["REVEAL_APPROVE", "REVEAL_APPROVE_ABORTED"]);
+    expect(String(mockDb.audits[1]!.detail)).toBe(`job ${JOB} · approval not applied (database refused: 23514) · nothing queued`);
+
+    mockDb.audits = [];
+    mockDb.casError = { message: "fetch failed" };
+    expect(await approveRevealAction(JOB)).toEqual({ error: "DB" });
+    // The update may have committed: the approval row stays uncontradicted.
+    expect(mockDb.audits.map((a) => a.action)).toEqual(["REVEAL_APPROVE"]);
+    spy.mockRestore();
+    expect(mockMl.trigger).not.toHaveBeenCalled();
+  });
+
   it("keeps the approval when the ML trigger fails (deferred to the worker)", async () => {
     mockMl.trigger.mockRejectedValue(new Error("connect ECONNREFUSED"));
     expect(await approveRevealAction(JOB)).toEqual({ ok: true });
@@ -207,7 +259,7 @@ describe("approveRevealAction", () => {
     const followUp = mockDb.updates[1]!;
     expect(followUp.patch).toEqual({ error_message: "Awaiting worker: ML service unreachable" });
     expect(followUp.filters).toEqual([["id", JOB], ["status", "queued"]]);
-    expect(mockDb.audits.map((a) => a.action)).toEqual(["REVEAL_APPROVE_DEFERRED", "REVEAL_APPROVE"]);
+    expect(mockDb.audits.map((a) => a.action)).toEqual(["REVEAL_APPROVE", "REVEAL_APPROVE_DEFERRED"]);
   });
 });
 

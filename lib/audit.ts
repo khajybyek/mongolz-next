@@ -55,6 +55,41 @@ export const READ_ACTIONS = {
 
 export type ReadAction = (typeof READ_ACTIONS)[keyof typeof READ_ACTIONS];
 
+/**
+ * The 4-eyes reveal ledger (migration 20261206120000).
+ *
+ * claim_reveal_job() runs a 4-eyes job only while BOTH a REVEAL_REQUEST row by
+ * the requester and a REVEAL_APPROVE row by the approver exist whose detail
+ * starts with `job <job id> ` (see revealLedgerDetail). The web therefore
+ * writes each row BEFORE the state change it records — the request before the
+ * job row is inserted, the approval before the compare-and-set to queued — and
+ * refuses the action when the ledger write fails: the durable ML worker claims
+ * a queued row within seconds, so a ledger row written afterwards could arrive
+ * after the decrypt, or never.
+ *
+ * When the state change then does not happen, a *_ABORTED row with the same
+ * `job <id> ` prefix corrects the ledger. Names are append-only.
+ */
+export const REVEAL_LEDGER_ACTIONS = {
+  /** A reveal was requested (pending_approval, or self-approved by the super admin). */
+  REQUEST: "REVEAL_REQUEST",
+  /** The REVEAL_REQUEST row was written but the job row was not created. */
+  REQUEST_ABORTED: "REVEAL_REQUEST_ABORTED",
+  /** A second admin approved the job (written before it moves to queued). */
+  APPROVE: "REVEAL_APPROVE",
+  /** The REVEAL_APPROVE row was written but the job was not moved to queued by it. */
+  APPROVE_ABORTED: "REVEAL_APPROVE_ABORTED",
+} as const;
+
+/**
+ * Detail of a reveal ledger row. The `job <id> ` prefix is load-bearing:
+ * claim_reveal_job() matches it with starts_with(detail, 'job ' || id || ' ').
+ * Change it and every 4-eyes job stays queued forever.
+ */
+export function revealLedgerDetail(jobId: string, rest: string): string {
+  return `job ${jobId} · ${rest}`;
+}
+
 /** Every read action, for the /audit page and tests. */
 export const READ_ACTION_NAMES = Object.values(READ_ACTIONS) as ReadAction[];
 

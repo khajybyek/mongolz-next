@@ -47,6 +47,17 @@ begin
     'end_sec',null
   );
 
+  -- The web writes the 4-eyes ledger rows before the job row and before the
+  -- move to queued; claim_reveal_job() requires both (20261206120000).
+  insert into public.audit_log(action,detail,user_id) values
+    ('REVEAL_REQUEST','job ' || job::text || ' · recording=fixture.mp4 · awaiting 4-eyes approval',requester),
+    ('REVEAL_APPROVE','job ' || job::text || ' · requested_by=x → approved for durable processing',approver),
+    ('REVEAL_REQUEST','job ' || exhausted_job::text || ' · recording=fixture.mp4 · awaiting 4-eyes approval',requester),
+    ('REVEAL_APPROVE','job ' || exhausted_job::text || ' · requested_by=x → approved for durable processing',approver),
+    -- the viewer's approval is recorded too: the role check alone must refuse it
+    ('REVEAL_REQUEST','job ' || viewer_job::text || ' · recording=fixture.mp4 · awaiting 4-eyes approval',requester),
+    ('REVEAL_APPROVE','job ' || viewer_job::text || ' · requested_by=x → approved for durable processing',viewer);
+
   insert into public.reveal_jobs(
     id,recording_id,method,suspect_id,query_embedding,requested_by,approved_by,
     approved_at,status,reason,request_scope,reveal_level
