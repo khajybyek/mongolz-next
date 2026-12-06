@@ -262,9 +262,12 @@ export async function rpcRow<T>(
 
 /**
  * Does this session prove a second factor? `public.mfa_status()` answers for
- * the caller's own token. Fails open exactly like private.mfa_ok(): anything
- * we cannot determine (missing function, network, odd shape) counts as "yes",
- * so a diagnostic outage never mislabels live data as denied.
+ * the caller's own token. This is a display hint, not a gate, so it fails
+ * open: anything we cannot determine (missing function, network, odd shape)
+ * counts as "yes", and a diagnostic outage never mislabels live data as
+ * denied. The gate itself, private.mfa_ok(), fails closed for user requests
+ * (20261207110000) and already decided what the rows contain; when it refuses
+ * the token, mfa_status() reports mfa_ok: false and this returns false.
  */
 export async function readMfaOk(client: RpcCapableClient): Promise<boolean> {
   const { data, error } = await rpcRow<{ mfa_ok?: unknown }>(client, "mfa_status");

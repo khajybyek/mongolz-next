@@ -152,6 +152,24 @@ Each mismatch row is a tampering indicator. Preserve forensic state:
 
 ---
 
+## 6. TOTP admins see an empty console (data-tier second factor)
+
+**Symptom:** every admin with TOTP enabled signs in normally but sees empty lists and "—" on the dashboard, and writes / RPCs fail with `second factor required` or `verified admin required` (`42501`). Viewers and the auditor are fine. Since 2026-12-07 `private.mfa_ok()` refuses any user token it cannot judge instead of allowing it (ADR 0011, "Fail closed for end-user requests"), so a change in the tokens GoTrue issues, or a login path that does not bind its session, shows up this way.
+
+**Resolution:** diagnose with `rpc/mfa_status`, then turn the gate off as `postgres` (SQL Editor) — the full table of causes is in `docs/RUNBOOK.md` §2.4 "Break-glass: TOTP admins see an empty console":
+
+```sql
+UPDATE private.security_settings
+   SET mfa_required = false, updated_at = now(), updated_by = 'incident <ref> — <YOUR_NAME>';
+INSERT INTO audit_log (action, detail)
+VALUES ('BREAK_GLASS_MFA_GATE_OFF',
+        'private.security_settings.mfa_required = false — operator: <YOUR_NAME>');
+```
+
+Re-arm (`SET mfa_required = true`) as soon as `rpc/mfa_status` reports `"mfa_ok": true` for a fresh admin session, and record that too.
+
+---
+
 ## Drill (recommended once per semester)
 
 1. Simulate the "all admins lost TOTP" scenario on a staging copy.

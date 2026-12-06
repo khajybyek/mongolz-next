@@ -185,7 +185,82 @@ The function also spends one unit of `ai_analysis:<user id>` in
 `Retry-After`; a counter error also answers `429`). To let an admin back in
 early, delete that row. It refuses with `403 second factor required` whenever
 `rpc/mfa_status` says `mfa_ok: false` for the caller's token (password-only or
-unbound session), and follows both `private.security_settings` switches.
+unbound session, or — since 2026-12-07 — a token whose claims cannot be read),
+and follows both `private.security_settings` switches.
+
+#### Break-glass: TOTP admins see an empty console
+
+Since 2026-12-07 `private.mfa_ok()` fails **closed** for end-user requests
+(`supabase/migrations/20261207110000_mfa_ok_fail_closed.sql`, ADR 0011 "Fail
+closed for end-user requests"): a user token whose claims, `sub`, `amr` or
+`session_id` it cannot read is refused instead of allowed, settings it cannot
+read count as "enforce", and a lookup that fails refuses. Server roles
+(service role, `postgres`, pg_cron) are unaffected.
+
+**Symptoms.** Only accounts with TOTP enabled: the console renders but lists
+are empty and dashboard numbers show "—" with a "sign in again" hint; writes
+fail with `new row violates row-level security policy "…: second factor
+required"`; `camera_health`, `camera_trail`, `camera_anomaly_scores` and
+`face_in_privacy_zone` answer `42501 forbidden: second factor required`,
+`review_face` and the incident RPCs `42501 forbidden: verified admin
+required`; `/ai` answers `403 second factor required`. Viewers and the
+auditor work normally. If signing in again does not fix it for every TOTP
+admin, the cause is global.
+
+**Diagnose** — one call with the affected admin's access token (ADR 0011
+post-deploy check):
+
+```bash
+curl -s -X POST "https://<ref>.supabase.co/rest/v1/rpc/mfa_status" \
+  -H "apikey: <anon key — public by design>" \
+  -H "Authorization: Bearer <access_token>"
+# healthy: {"aal":"aal1","mfa_ok":true,"methods":["otp"],"amr_present":true,"session_id_present":true}
+```
+
+| Answer | Cause | Action |
+|---|---|---|
+| `amr_present: false` or `session_id_present: false` | GoTrue stopped emitting the claim (upgrade, custom access-token hook) — global | kill switch below; open an incident |
+| `methods: ["password"]` | password-only session (stale, or a raw password grant) | expected refusal: sign out, sign in through the app |
+| everything present, `mfa_ok: false` | session not bound — a login path that does not call `bindMintedSession`, or `MFA_SESSION_BIND_FAILED` rows | binding-only switch below; fix the login path |
+| `mfa_ok: true` but data still missing | not this gate | check role / camera grants |
+
+As `postgres`: `select * from private.security_settings;` must return one row
+with `mfa_required` and `mfa_session_binding` both `true` when armed.
+
+**Recover without a deploy** — run as `postgres` (Supabase SQL editor,
+`supabase db query --linked "…"`, or `psql` with the database password; never
+through PostgREST, which the gate covers). Effective on the next statement:
+
+```sql
+-- everything: the data tier stops asking for the second factor
+-- (the app's own TOTP / passkey login still does)
+update private.security_settings
+   set mfa_required = false, updated_at = now(), updated_by = 'incident <ref> — <who>';
+-- or binding only: the amr = [password] refusal and the claim checks stay
+update private.security_settings
+   set mfa_session_binding = false, updated_at = now(), updated_by = 'incident <ref> — <who>';
+```
+
+`UPDATE 0` means the row is missing (a missing row enforces both switches);
+put it back with the switch off:
+`insert into private.security_settings (id, mfa_required, updated_by) values (true, false, 'incident <ref> — <who>') on conflict (id) do update set mfa_required = false;`
+
+If the table itself is broken (the switches cannot be read, so the gate
+enforces), break glass, then repair the table and re-run section 1 of
+`20261207110000_mfa_ok_fail_closed.sql`:
+
+```sql
+create or replace function private.mfa_ok() returns boolean
+  language sql stable security definer
+  set search_path = private, public, pg_catalog as $$ select true $$;
+```
+
+To return to the pre-2026-12-07 fail-open behaviour instead, follow ROLLBACK
+in that migration's header (re-create the 20260928120000 versions of
+`mfa_ok()` and `mfa_session_bound()`). Re-arm with `= true` once the cause is
+fixed and `rpc/mfa_status` is healthy again; record the switch changes in the
+incident timeline (the switch is a table row, so its `updated_by` /
+`updated_at` are the trail).
 
 ### 2.5 Post-mortem (within 5 business days)
 
@@ -998,7 +1073,10 @@ super-admin-only admin creation, server-written push subscriptions,
      bind (the login failed with `signin_failed`) — investigate.
    - **Kill switch** (instant, binding only; the `amr=[password]` refusal stays):
      `update private.security_settings set mfa_session_binding = false, updated_at = now(), updated_by = '<incident> — <who>';`
-     With it off the web also stops forcing re-logins. If `bind_mfa_session` itself
+     With it off the web also stops forcing re-logins. Since 2026-12-07 a token
+     without a readable `session_id` claim is refused rather than allowed (fail
+     closed); the switch skips that check too. Lock-out symptoms and the full
+     recovery: §2.4 "Break-glass: TOTP admins see an empty console". If `bind_mfa_session` itself
      fails for everyone (every TOTP login ends in `signin_failed`), arm the switch AND
      `drop function public.bind_mfa_session(uuid, uuid, text);` — the web treats a
      missing bind RPC as a deploy gap and finishes logins unbound. Full rollback in

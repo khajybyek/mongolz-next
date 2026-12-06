@@ -103,13 +103,20 @@ refuses a TOTP account's session it did not record — so a session obtained
 from a magic-link or recovery e-mail (someone controlling the admin's
 mailbox) reaches no personal data either.
 
-State the limits with the control: it is **fail-open** where it cannot tell
-(a token with no readable `amr` or `session_id` claim is allowed, so that a change in the auth
-provider cannot lock the operator out), `profiles` and the tables read during
-login are deliberately not gated, `service_role` still bypasses RLS entirely,
-and a session that has already passed TOTP remains a bearer token — this closes
-the password-only path, not token theft. It also does not make direct PostgREST
-reads *auditable*; it only bounds who can make them.
+State the limits with the control: since 2026-12-07 it **fails closed** for
+end-user requests — a user token whose claims or `sub` cannot be read, or, for
+an account with TOTP, whose `amr` or `session_id` cannot be read, is refused;
+a lookup that fails refuses the request; settings that cannot be read count as
+"enforce" (before that date all of these were allowed). Accounts without TOTP
+(viewer, auditor) still pass on their profile. The price is a lock-out risk
+for TOTP admins if the auth provider ever stops emitting those claims; the
+remedy is a kill switch that needs no deploy (`docs/RUNBOOK.md` §2.4). Server
+roles (`service_role`, `postgres`, cron) keep the previous behaviour.
+`profiles` and the tables read during login are deliberately not gated,
+`service_role` still bypasses RLS entirely, and a session that has already
+passed TOTP remains a bearer token — this closes the password-only path, not
+token theft. It also does not make direct PostgREST reads *auditable*; it only
+bounds who can make them.
 
 **Privacy schedules: purpose limitation by time.** Until 2026-09-28 the
 per-camera schedule at `/cameras/<id>/schedule` was a preview. It was stored in
