@@ -10,7 +10,7 @@ interface Props {
   userId: string;
   /** Shown in the confirmation and the toast (e-mail, or a short id). */
   userLabel: string;
-  /** Removing the camera's last grant re-opens lists/health/playback to every operator. */
+  /** Removing the camera's last grant leaves the camera to admins only (default-deny since 20261207100000). */
   isLastGrant: boolean;
   /** revokeCameraPermissionAction bound to the camera id. */
   action: (userId: string) => Promise<{ error: string } | { ok: true }>;
@@ -18,9 +18,9 @@ interface Props {
 
 /**
  * Revokes every grant one user holds on this camera. No step-up (revoking
- * narrows live access), but one confirmation that names the person — and,
- * for the last grant, says that the camera becomes visible to every operator
- * in lists again — plus a toast either way instead of a silent reload.
+ * narrows access), but one confirmation that names the person — and, for
+ * the last grant, says that only admins will see the camera afterwards —
+ * plus a toast either way instead of a silent reload.
  */
 export function RevokeGrantButton({ userId, userLabel, isLastGrant, action }: Props) {
   const { t } = useT();
