@@ -389,6 +389,7 @@ cd ml-service && venv/bin/pytest -q  # pytest (210 tests on 2026-09-08)
 npm run lint:db                      # supabase db lint --linked
 npm run lint:migrations              # migration filename + safety-waiver lint
 npm run test:sql                     # supabase/tests/*.test.sql on the local Postgres (Docker; starts it + applies migrations)
+bash scripts/audit-anchor-tamper-test.sh  # audit chain + external anchor vs tampering, throwaway local DB (Docker, no network)
 npm run gen:types                    # regenerate lib/database.generated.ts after every migration
 npx playwright test                  # e2e (override base URL via PLAYWRIGHT_BASE_URL)
 
@@ -397,6 +398,44 @@ npm run backup:verify                # sample recordings → /reveal/verify-blob
 npm run rotate:keys -- --key=<NAME>  # ML_ENCRYPTION_KEY · CAMERA_URL_KEY · STREAM_TICKET_SECRET · REAUTH_COOKIE_SECRET · SESSION_PIN_SECRET
 npm run demo:seed / npm run demo:wipe
 ```
+
+### Audit anchor tamper test
+
+`bash scripts/audit-anchor-tamper-test.sh` copies `supabase/` to a scratch
+directory with its own project id and port (55822), starts that database with
+every migration, writes 50 audit rows the way the app does (service-role INSERT
+through the hash trigger) and anchors the head after row 40 the way
+`.github/workflows/audit-anchor.yml` does — except that the RFC 3161 token
+comes from a local self-signed test TSA, not FreeTSA, so nothing leaves the
+machine. It then tampers with the ledger as `supabase_admin` (superuser) and as
+`postgres` (table owner, not a superuser) and records what
+`verify_audit_chain()`, the RUNBOOK §5b `row_hash` comparison and the TSA token
+(`scripts/verify-audit-anchor.sh`, which also checks a published anchor
+offline) report. The database and its volume are deleted afterwards. Needs
+Docker, the Supabase CLI, `jq` and OpenSSL 3 (`OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl`
+on macOS). Run on 2026-12-07 at `a860853`: 42/42 cases matched the expected
+outcome.
+
+| Tampering by a database administrator | `verify_audit_chain()` | Anchor check | Caught |
+|---|---|---|---|
+| Edit an old row, leave the hashes | flags the row | match | yes |
+| Edit or delete an old row, then re-hash every later row | clean | `row_hash` differs; the token does not cover the row now at that id | yes |
+| Delete the anchored row and everything after it, or `TRUNCATE` | clean | row missing | yes |
+| Delete one row without re-hashing | flags the next row | match | yes |
+| Replace the anchored JSON in the comment, keep the token | clean | token fails | yes |
+| Rewrite or delete rows written after the newest anchor; append forged rows (the service-role key alone can append) | clean | match | no — the next anchor freezes whatever is there |
+| Insert a backdated forged row at a free id (an id gap, or id 0 with a genesis `prev_hash`) | clean | match | no |
+| Re-attribute an old row and keep its original copy at a free id | clean | match | no (the original survives, out of place) |
+| Re-stamp a rewritten head with a fresh token, paste it into the old comment | clean | match, token valid | only if the token's genTime is compared with the comment time (`--claimed-time`) |
+
+The free-id cases pass because `verify_audit_chain()` accepts a row whose
+recorded `prev_hash` names any existing row, or genesis, and an anchor pins one
+`row_hash`, not the set of rows before it. The test also reports a stricter
+rule that is not in the migrations — every `prev_hash` equals the previous
+row's `row_hash` by id — which catches those three; production would need an
+allow-list for the rows the migrations document as exceptions (backfilled early
+rows, the 2026-09-23 race). Service-role `UPDATE` and `DELETE` are refused by
+the immutability trigger.
 
 ---
 
