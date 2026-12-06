@@ -192,8 +192,10 @@ export type ReadScope = Record<ReadableTable, boolean>;
  * table as empty, and that must not print as zero either.
  *
  * Note for cameras/recordings: `true` means "the read is allowed", not "you
- * see every row" — camera permissions still scope it per row, so the figure
- * is a within-your-permissions total.
+ * see every row" — camera permissions still scope it per row (default-deny
+ * since migration 20261207100000: a viewer counts only cameras granted to
+ * them, plus their own uploads), so the figure is a within-your-permissions
+ * total.
  */
 export function readScope(role: UserRole | null | undefined, mfaOk: boolean): ReadScope {
   const admin = role === "admin";

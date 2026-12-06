@@ -39,7 +39,8 @@ through the ML service and are **not** masked. The
 per-camera grant and `STREAM_VIEWED` audit rows stay as defence in depth
 against missed detections: an admin passes, any other role needs a
 `camera_permissions` row, and that table is empty in production
-(`docs/audits/2026-09-08-full-audit.mn.md`).
+(`docs/audits/2026-09-08-full-audit.mn.md`). The same grant decides who sees
+a camera's recordings and health at all (default-deny, see below).
 
 ---
 
@@ -120,21 +121,39 @@ outside the EU, so the Art. 44 basis for EU subjects is unchanged.
   `/playback`, reveal modal) consume crops through `<FaceThumb faceId>` →
   the unified endpoint
 
-### Per-camera authorisation for live video — enforced
+### Per-camera authorisation — default-deny, lists and live alike
+- `private.user_can_see_camera()` (migration `20261207100000`) answers true for
+  an admin, and for a viewer only when a `camera_permissions` row names them
+  for that camera (`view` and `operate` grant the same). No rows means
+  admin-only; a row for another user grants nothing; auditors never see a
+  camera. Until that migration a camera with no rows was visible to every
+  operator.
+- The RLS policies on `cameras`, `recordings` (and the `recordings` bucket in
+  `storage.objects`), `recording_privacy_spans` and `masking_schedules`, and
+  the `camera_health()` RPC, all go through it. A recording without a camera
+  (browser upload, deleted camera) is visible to admins and to the uploader
+  recorded in `upload_jobs`. `faces` and `alerts` stay admin-only.
 - The HLS playlist and every segment run the same check: the camera must be
   `enabled`, an admin passes, and every other role needs a row naming them in
-  `camera_permissions` for that camera
-- `user_can_see_camera()` is still called first (it mirrors the RLS helper) but
-  it is default-allow by design, so the route adds the explicit-grant rule on
-  top. Grants are managed at `/cameras/<id>/permissions`
+  `camera_permissions` for that camera — read directly by the route as well
+  as through `user_can_see_camera()`
 - A refusal returns 403 with `code` = `camera_disabled` /
   `camera_not_authorized` / `permission_check_failed` and writes a
-  `STREAM_DENIED` audit row; a successful view writes `STREAM_VIEWED`
-  (one row per operator per camera per 5 minutes)
+  `STREAM_DENIED` audit row (a camera the caller cannot see answers
+  `camera_not_authorized`; the row is written only if the camera exists); a
+  successful view writes `STREAM_VIEWED` (one row per operator per camera per
+  5 minutes)
+- **Granting access:** an admin opens `/cameras/<id>/permissions` (the
+  "Live: …" badge on `/cameras` links there), picks a viewer and grants
+  `View` — a TOTP step-up is asked for. Revoking needs no step-up (one
+  confirmation) and only ever narrows access. A viewer
+  with nothing shared sees "No camera has been shared with you" on
+  `/playback`, `/grid`, `/wall`, `/live` and the dashboard
 - Live frames are masked by the same detection-based `FaceMasker` as playback
   (since `1ff609b`); a face the detector misses is still visible, so this gate
   stays as defence in depth — `camera_permissions` is empty in production,
-  which means no live video for non-admins rather than live video for everyone
+  which means no camera at all for non-admins rather than every camera for
+  everyone
 
 ### Privacy schedules — tightening only (ADR 0012)
 - Per-camera time windows at `/cameras/<id>/schedule` (Asia/Seoul, weekday
@@ -437,7 +456,7 @@ RPC, so `khajybyek` and `khajybyek@gmail.com` both work.
 | Role | Scope |
 |---|---|
 | `admin` | full CRUD; reveal_level set per profile (0 = director) |
-| `viewer` | recordings + live; view-only NVR grid/wall (no start/stop); aggregate camera health only — no face crops or ids; no reveal. Live video only for cameras with a `camera_permissions` grant for that viewer (lists, health and playback stay default-allow); other tiles show a locked "ask an administrator" state |
+| `viewer` | recordings + live; view-only NVR grid/wall (no start/stop); aggregate camera health only — no face crops or ids; no reveal. Only cameras with a `camera_permissions` grant for that viewer — lists, health, playback and live alike (default-deny since migration `20261207100000`), plus their own browser uploads; with no grant the pages say "ask an administrator" |
 | `auditor` | only `/audit*`; middleware blocks every other path |
 | `super_admin` | DB-locked flag; cannot be demoted/deleted via app or SQL by anyone except postgres / service_role / supabase_admin |
 

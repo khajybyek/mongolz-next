@@ -10,6 +10,7 @@ import { readMfaOk, readScope, shapeCount, shapeRows, rpcRows, type RpcCapableCl
 import { archiveFilters, ARCHIVE_PAGE_SIZE, type QueryParams } from "@/lib/workflow-query";
 import { workflowCopy, workflowStatus } from "@/lib/workflow-copy";
 import { WorkflowPagination } from "@/components/workflow-pagination";
+import { NONE_SHARED_KEY, noCameraShared, visibleCameraCount } from "@/lib/camera-visibility";
 
 // Шинэ recording, шинэ faces автоматаар харагдах ёстой
 export const dynamic = "force-dynamic";
@@ -45,6 +46,10 @@ export default async function PlaybackPage({ searchParams }: { searchParams?: Pr
     : { data: [], error: null };
   const faceCounts = new Map((counts.data ?? []).map((r) => [r.recording_id, Number(r.face_count)]));
   const queryParams = { from: filters.from, to: filters.to, camera: filters.camera };
+  // Default-deny camera visibility: a viewer with no camera shared with them
+  // sees only their own uploads. With none of those either, say why the
+  // archive is empty instead of "no results".
+  const noneShared = scope.cameras && noCameraShared(profile.role, visibleCameraCount(cameraRes));
 
   // Огноогоор бүлэглэх
   const grouped = new Map<string, typeof recordings>();
@@ -72,6 +77,8 @@ export default async function PlaybackPage({ searchParams }: { searchParams?: Pr
       {cameraRes.error && <p role="alert" className="text-warning text-xs mb-3">{c.camera}: {c.unavailable}</p>}
       {result.state !== "ok" || total.state !== "ok" ? (
         <Empty message={result.state === "denied" || total.state === "denied" ? c.noAccess : c.unavailable} action={<a className="btn-secondary" href="">{c.retry}</a>} />
+      ) : !recordings.length && noneShared ? (
+        <Empty message={t(NONE_SHARED_KEY)} />
       ) : !recordings.length ? (
         <Empty message={c.noResults} action={<Link className="btn-secondary" href="/playback">{c.clear}</Link>} />
       ) : (

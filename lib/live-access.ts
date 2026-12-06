@@ -3,13 +3,14 @@
  * (app/api/ml/stream/[cameraId]/[segment]/route.ts) decides it, so pages can
  * say "no access" up front instead of letting the player hit a 403.
  *
- * Two levels of camera access exist and they differ on purpose:
+ * One rule decides camera access, at two places:
  *   • Lists, camera_health and playback go through private.user_can_see_camera(),
- *     which is default-allow: a camera with no camera_permissions rows is
- *     visible to every operator.
- *   • Live video is stricter. The camera must be enabled, admins pass, and
- *     every other operator needs an explicit camera_permissions row naming
- *     them. With no rows anywhere, live video is admin-only.
+ *     default-deny since migration 20261207100000: admins see every camera,
+ *     a viewer only cameras a camera_permissions row names them on, auditors
+ *     none. A camera with no rows is admin-only.
+ *   • Live video applies the same rule in the gateway, plus: the camera must
+ *     be enabled, and the gateway reads the caller's own row itself instead
+ *     of trusting the helper alone.
  * Auditors never reach the gateway (requireUserApi is admin | viewer only).
  *
  * The page-side verdict is advisory — the gateway re-checks every playlist and
@@ -310,10 +311,11 @@ export function summarizeLiveGrants(
 }
 
 /**
- * Cameras with at least one camera_permissions row of any kind. That — not
- * the live count — is what private.user_can_see_camera() looks at: a single
- * row (an auditor's, an admin's) already hides the camera from every
- * operator not listed, even though it lets nobody watch live.
+ * Cameras with at least one camera_permissions row of any kind. Since the
+ * default-deny helper (migration 20261207100000) such rows no longer change
+ * who sees the camera unless they name a viewer — the live count already
+ * says that. The set only picks the tooltip of an "admins only" camera: no
+ * rows at all, or rows (an auditor's, an admin's) that name no viewer.
  */
 export function restrictedCameraIds(
   grants: ReadonlyArray<{ camera_id: string }>,
@@ -334,9 +336,9 @@ export type LiveAccessSummary = { label: string; title: string; adminsOnly: bool
  * (summarizeLiveGrants); `restricted` says whether the camera has any
  * camera_permissions row at all (restrictedCameraIds). `count === null` means
  * the grants could not be read — say so instead of claiming "admins only".
- * "Admins only" has two tooltips because the rows that grant no live video
- * still decide the list level: only with zero rows does the camera stay
- * visible to every operator. `enabled === false` wins over everything: the
+ * "Admins only" has two tooltips: nobody granted at all, or rows that name
+ * no viewer (they grant nothing — admins see every camera anyway, auditors
+ * never see camera video). `enabled === false` wins over everything: the
  * gateway refuses a disabled camera to every role (liveAllowedForCamera).
  */
 export function liveAccessSummary(

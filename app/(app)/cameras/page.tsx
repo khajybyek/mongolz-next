@@ -71,8 +71,10 @@ function cameraStatusKey(status: string | null | undefined) {
 /**
  * Live grants per camera, counted the way the stream gateway honours them
  * (distinct viewers; lib/live-access.ts), plus which cameras have any
- * camera_permissions row at all — that, not the live count, decides whether
- * lists / health / playback are still open to every operator. Read with the
+ * camera_permissions row at all — only to pick the tooltip that explains an
+ * "admins only" camera (no rows vs rows that name no viewer). Since migration
+ * 20261207100000 the same viewer rows decide lists / health / playback too
+ * (default-deny), so the count is the camera's whole audience. Read with the
  * service client after requireAdmin(), exactly as /cameras/<id>/permissions
  * reads them, so the summary here and the list behind the link always agree.
  * `null` = the grants could not be read — the badge then says "unknown",
@@ -253,9 +255,9 @@ export default async function CamerasPage() {
                         {t("consent_badge")}
                       </span>
                     )}
-                    {/* Who may watch live: lists / health / playback are
-                        default-allow, live video needs a grant — without one
-                        it is admin-only, which nobody could tell before. */}
+                    {/* Who may see the camera: lists / health / playback and
+                        live video all need a grant (default-deny) — without
+                        one it is admin-only, which this badge makes visible. */}
                     <Link
                       href={`/cameras/${c.id}/permissions` as never}
                       title={c.live.title}

@@ -265,7 +265,11 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
--- private.user_can_see_camera(): default-allow until a grant exists.
+-- private.user_can_see_camera(): default-deny (20261207100000). Admins always;
+-- a viewer only with a camera_permissions row naming them; never NULL.
+-- Until that migration a camera with no rows was open to every caller — the
+-- first block below asserted exactly that and was inverted.
+-- camera_visibility_default_deny.test.sql covers RLS and the other roles.
 -- ---------------------------------------------------------------------------
 do $$
 declare
@@ -274,19 +278,25 @@ declare
   other_viewer text := current_setting('mongolz_test.other_viewer');
   plain_admin text := current_setting('mongolz_test.plain_admin');
 begin
+  -- No rows at all: admin-only.
   perform set_config('request.jwt.claims', jsonb_build_object('sub',viewer,'role','authenticated')::text, true);
-  if not private.user_can_see_camera(camera) then
-    raise exception 'viewer refused a camera with no camera_permissions rows (default-allow)';
+  if private.user_can_see_camera(camera) is distinct from false then
+    raise exception 'viewer sees a camera with no camera_permissions rows (must be default-deny)';
   end if;
-  if not public.user_can_see_camera(camera) then
+  if public.user_can_see_camera(camera) is distinct from false then
     raise exception 'public wrapper disagrees with private.user_can_see_camera';
   end if;
+  perform set_config('request.jwt.claims', jsonb_build_object('sub',plain_admin,'role','authenticated')::text, true);
+  if not private.user_can_see_camera(camera) then
+    raise exception 'admin refused a camera with no rows (admins always pass)';
+  end if;
 
-  -- A grant to someone else closes the camera to everyone else.
+  -- A grant to someone else grants the viewer nothing.
   insert into public.camera_permissions(camera_id,user_id,permission)
     values (camera, other_viewer::uuid, 'view');
+  perform set_config('request.jwt.claims', jsonb_build_object('sub',viewer,'role','authenticated')::text, true);
   if private.user_can_see_camera(camera) then
-    raise exception 'viewer still sees a camera granted only to another user';
+    raise exception 'viewer sees a camera granted only to another user';
   end if;
   if public.user_can_see_camera(camera) then
     raise exception 'public wrapper leaked a granted camera';
@@ -302,7 +312,7 @@ begin
     raise exception 'admin refused a granted camera (admins always pass)';
   end if;
 
-  -- An explicit grant to the viewer reopens it for them.
+  -- An explicit grant to the viewer opens it for them.
   insert into public.camera_permissions(camera_id,user_id,permission)
     values (camera, viewer::uuid, 'view');
   perform set_config('request.jwt.claims', jsonb_build_object('sub',viewer,'role','authenticated')::text, true);
@@ -310,10 +320,10 @@ begin
     raise exception 'viewer refused after an explicit grant';
   end if;
 
-  -- Anonymous callers (no sub) only get default-allow cameras.
+  -- Claims without a user (no sub) get false, never NULL.
   perform set_config('request.jwt.claims', jsonb_build_object('role','anon')::text, true);
-  if private.user_can_see_camera(camera) then
-    raise exception 'anonymous caller sees a granted camera';
+  if private.user_can_see_camera(camera) is distinct from false then
+    raise exception 'a caller without a user sees a camera';
   end if;
   perform set_config('request.jwt.claims', '', true);
 end;

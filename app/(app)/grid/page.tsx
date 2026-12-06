@@ -14,6 +14,7 @@ import { PrivacyEnforcementNotice } from "@/components/privacy-enforcement-notic
 import { probeMlPrivacyEnforcement } from "@/lib/health-probes";
 import { loadLiveAllowed } from "@/lib/live-access";
 import { streamingCountFor } from "@/lib/grid-tiles";
+import { NONE_SHARED_KEY, loadNoCameraShared } from "@/lib/camera-visibility";
 
 export const dynamic = "force-dynamic";
 
@@ -46,10 +47,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * NVR grid for every operator. Admins start / stop cameras; viewers watch
  * whatever is running (the camera list + camera_health + the HLS proxy are
  * all filtered per user_can_see_camera, so a viewer only ever sees cameras
- * they are permitted to see). Live video is stricter than the list: a viewer
- * needs a camera_permissions row for the camera, so tiles without one are
- * locked up front (lib/live-access.ts) instead of failing on a 403.
- * Auditors are confined to /audit.
+ * shared with them — default-deny since migration 20261207100000). Tiles
+ * are still locked up front from the viewer's own camera_permissions rows
+ * (lib/live-access.ts), so a failed grant read locks a tile instead of
+ * ending in a 403. Auditors are confined to /audit.
  */
 export default async function GridPage({
   searchParams,
@@ -82,8 +83,8 @@ export default async function GridPage({
   const active = supervision?.active ?? null;
 
   // camera_health is operator-aware (admin + viewer, rows filtered per
-  // user_can_see_camera). If the RPC errors the tiles simply show
-  // status=unknown instead of failing the whole page.
+  // user_can_see_camera — default-deny). If the RPC errors the tiles simply
+  // show status=unknown instead of failing the whole page.
   const healthById = new Map<string, HealthRow>();
   if (!health.error) {
     for (const r of (health.data ?? []) as HealthRow[]) healthById.set(r.camera_id, r);
@@ -125,6 +126,9 @@ export default async function GridPage({
   // An ML build without the privacy-schedule capability ignores schedules
   // (and sends no privacy badge) — say so; "ML down" is shown by the grid.
   const privacyEnforcement = active !== null ? await probeMlPrivacyEnforcement() : "unreachable";
+  // A viewer with no camera shared at all (not merely none enabled) is told
+  // to ask an admin for access rather than to have one enabled.
+  const noneShared = cameras.length === 0 && (await loadNoCameraShared(supabase, profile.role));
 
   return (
     <>
@@ -146,7 +150,7 @@ export default async function GridPage({
       )}
       {cameras.length === 0 ? (
         <Empty
-          message={canControl ? t("grid_no_cameras") : t("grid_no_cameras_viewer")}
+          message={canControl ? t("grid_no_cameras") : noneShared ? t(NONE_SHARED_KEY) : t("grid_no_cameras_viewer")}
           action={
             canControl ? (
               <Link href={"/cameras" as never} className="btn-primary btn-sm">

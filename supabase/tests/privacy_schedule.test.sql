@@ -544,7 +544,10 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- recording_privacy_spans read policy: whoever can see the recording sees its
--- spans; nobody else does.
+-- spans; nobody else does. Camera visibility is default-deny since
+-- 20261207100000: a viewer sees the camera's recording only with a
+-- camera_permissions row naming them (this block used to expect the viewer to
+-- see a camera with no rows at all).
 -- ---------------------------------------------------------------------------
 do $$
 declare
@@ -559,7 +562,7 @@ declare
   who record;
 begin
   for who in select * from (values
-      (viewer,       'password', 2::bigint, 'viewer, camera with no grants (default-allow)'),
+      (viewer,       'password', 0::bigint, 'viewer, camera with no grants (default-deny)'),
       (admin,        'password', 2::bigint, 'admin without TOTP'),
       (totp_admin,   'otp',      2::bigint, 'TOTP admin with an otp session'),
       (totp_admin,   'password', 0::bigint, 'TOTP admin with a password-only token'),
@@ -577,8 +580,8 @@ begin
     end if;
   end loop;
 
-  -- Granting the camera to someone else hides the recording, and with it the
-  -- spans, from the viewer; the grantee and admins still see them.
+  -- A grant opens the recording, and with it the spans, to the viewer it names
+  -- and to nobody else; admins see them either way.
   perform set_config('request.jwt.claims', '', true);
   insert into public.camera_permissions(camera_id,user_id,permission)
     values (cam, other_viewer::uuid, 'view');
@@ -586,6 +589,23 @@ begin
       (viewer,       0::bigint, 'viewer after the camera was granted to someone else'),
       (other_viewer, 2::bigint, 'grantee'),
       (admin,        2::bigint, 'admin after the grant')
+    ) as t(uid, expected, label)
+  loop
+    perform set_config('request.jwt.claims', jsonb_build_object(
+      'sub',who.uid,'role','authenticated')::text, true);
+    set local role authenticated;
+    select count(*) into seen from public.recording_privacy_spans where recording_id = recording;
+    reset role;
+    if seen <> who.expected then
+      raise exception '% saw % spans (expected %)', who.label, seen, who.expected;
+    end if;
+  end loop;
+  perform set_config('request.jwt.claims', '', true);
+  insert into public.camera_permissions(camera_id,user_id,permission)
+    values (cam, viewer::uuid, 'view');
+  for who in select * from (values
+      (viewer,       2::bigint, 'viewer after their own grant'),
+      (other_viewer, 2::bigint, 'the other grantee')
     ) as t(uid, expected, label)
   loop
     perform set_config('request.jwt.claims', jsonb_build_object(
