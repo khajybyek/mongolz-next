@@ -25,7 +25,17 @@ Algorithm (per frame):
      face; overlapping boxes are merged (IoU) keeping the most protective
      privacy tier.
   4. Padding + cubist polygon mosaic (``_cubist_anonymize``) on every cached
-     box, except boxes overlapping ``keep_boxes`` (reveal targets).
+     box, except boxes overlapping ``keep_boxes`` (non-exclusive keep).
+
+Reveal (``mask_reveal``) never paints less than playback. The reveal masker
+keeps a second persistence cache merged at the view renderer's IoU — the
+cache the playback masker builds from the same detections — and paints all
+of it, the target's own box and padding included, so outside the target the
+reveal output IS the playback render, pixel for pixel. Only then is the
+target's TIGHT detection box copied back from the source frame, minus the
+padded box of every other face in the tracking cache. A bystander standing
+behind the target (and not detected there) is therefore covered by the
+target's padded mask exactly as in playback (thesis RQ2, review 2).
 
 With ``fail_closed=True`` (live capture), both detectors must be operational.
 A successful detection pass with no faces is different from an unavailable
@@ -49,6 +59,9 @@ CachedBox = tuple[Box, int, str]  # (bbox, ttl, tier)
 
 _HAAR_PATH = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
 _TIER_RANK = {"vip": 2, "standard": 1, "relaxed": 0}
+# Cache merge IoU of every masker that does not set its own — the playback
+# (view renderer), live and evidence maskers.
+DEFAULT_MERGE_IOU = 0.4
 
 
 def iou(a: Box, b: Box) -> float:
@@ -114,7 +127,8 @@ class FaceMasker:
         max_side: int = 640,
         blind_tier: str = "vip",
         fail_closed: bool = False,
-        merge_iou: float = 0.4,
+        merge_iou: float = DEFAULT_MERGE_IOU,
+        paint_merge_iou: float | None = None,
     ):
         self.engine = engine
         self.tier_for = tier_for
@@ -141,6 +155,14 @@ class FaceMasker:
         # swallowed by the (exempt) target box when the two overlap.
         self.merge_iou = merge_iou
         self.cache: list[CachedBox] = []
+        # Reveal only: a second persistence cache fed with the same
+        # detections, merged at the PLAYBACK masker's IoU. ``mask_reveal``
+        # paints this cache, so with the view renderer's detection settings
+        # the reveal output equals the playback render outside the target.
+        # None (playback, live, evidence) = no second cache; a reveal render
+        # then paints the tracking cache instead.
+        self.paint_merge_iou = paint_merge_iou
+        self.paint_cache: list[CachedBox] = []
         self.last_fresh: list[Box] = []
         self.frame_idx = 0
         # Reveal-target tracking state (mask_reveal): the exempted boxes on the
@@ -273,6 +295,10 @@ class FaceMasker:
         for box, tier in new:
             self.cache.append((box, self.persist_frames, tier))
         self.cache = merge_overlapping(self.cache, self.merge_iou)
+        if self.paint_merge_iou is not None:
+            self.paint_cache = [(b, ttl - 1, t) for (b, ttl, t) in self.paint_cache if ttl > 1]
+            self.paint_cache.extend((box, self.persist_frames, tier) for box, tier in new)
+            self.paint_cache = merge_overlapping(self.paint_cache, self.paint_merge_iou)
         return self.cache
 
     def mask(self, frame: np.ndarray, keep_boxes: Iterable[Box] = (), keep_iou: float = 0.3) -> np.ndarray:
@@ -343,6 +369,37 @@ class FaceMasker:
         self._reveal_keep = keep
         return self._render(frame, boxes, keep, keep_iou, exclusive=True)
 
+    def _pad_rect(self, box: Box, w: int, h: int) -> Box:
+        """The painted (padded) rectangle of a face box, clipped to the frame."""
+        x1, y1, x2, y2 = box
+        pad_x = int((x2 - x1) * self.pad_ratio)
+        pad_y = int((y2 - y1) * self.pad_ratio)
+        return max(0, x1 - pad_x), max(0, y1 - pad_y), min(w, x2 + pad_x), min(h, y2 + pad_y)
+
+    def _paint(self, out: np.ndarray, cached: CachedBox, anonymize) -> bool:
+        """Paint one cached box (padded cubist mosaic) into ``out`` in place.
+
+        Returns False when the anonymiser failed in ``fail_closed`` mode (the
+        caller must black out the frame); re-raises otherwise."""
+        (x1, y1, x2, y2), _ttl, tier = cached
+        h, w = out.shape[:2]
+        x1p, y1p, x2p, y2p = self._pad_rect((x1, y1, x2, y2), w, h)
+        if x2p - x1p < 8 or y2p - y1p < 8:
+            return True
+        roi = out[y1p:y2p, x1p:x2p]
+        if roi.size == 0:
+            return True
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        seed = (cx >> 5) * 7919 + (cy >> 5) * 31
+        try:
+            out[y1p:y2p, x1p:x2p] = anonymize(roi, seed=seed, privacy_tier=tier)
+        except Exception:  # noqa: BLE001 — partial output must not escape strict masking
+            if not self.fail_closed:
+                raise
+            log.exception("face anonymization failed; masking the full frame")
+            return False
+        return True
+
     def _render(
         self,
         frame: np.ndarray,
@@ -354,24 +411,60 @@ class FaceMasker:
     ) -> np.ndarray:
         """Mask every cached box except those exempted by ``keep``.
 
-        ``exclusive`` (reveal): a cached box is exempt only when it is the
-        target's own — this frame's detection of it, or a persisted box that
-        was exempt on the previous frame — and no other face detected on this
-        frame overlaps it as much. A persisted bystander box that touches the
-        target therefore stays masked (it may cover part of the target —
-        fail closed).
+        Non-exclusive (playback, live, evidence; ``keep`` given only by
+        callers that exempt whole boxes): every cached box not overlapping a
+        ``keep`` box is painted with its padding.
+
+        ``exclusive`` (reveal): see ``_render_reveal``.
         """
         # Local import: recording_pipeline imports this module too.
         from recording_pipeline import _cubist_anonymize
 
         if self.fail_closed and self._masking_unavailable:
             return np.zeros_like(frame)
+        if exclusive:
+            return self._render_reveal(frame, boxes, keep, keep_iou, _cubist_anonymize)
         if not boxes:
             return frame
-        h, w = frame.shape[:2]
         out = frame.copy()
+        for cached in boxes:
+            if keep and any(iou(cached[0], kb) > keep_iou for kb in keep):
+                continue
+            if not self._paint(out, cached, _cubist_anonymize):
+                return np.zeros_like(frame)
+        return out
+
+    def _render_reveal(
+        self,
+        frame: np.ndarray,
+        boxes: list[CachedBox],
+        keep: list[Box],
+        keep_iou: float,
+        anonymize,
+    ) -> np.ndarray:
+        """Reveal render: the playback render, then the target's tight box.
+
+        1. Exemption (tracking cache, unchanged): a cached box is exempt only
+           when it is the target's own — this frame's detection of it, or a
+           persisted box that was exempt on the previous frame — and no other
+           face detected on this frame overlaps it as much.
+        2. Paint every box of the paint cache (``paint_merge_iou``; the
+           tracking cache when it is None) with its padding — exempt target
+           boxes INCLUDED. With the view renderer's detection settings this is
+           exactly the playback render.
+        3. Copy back from ``frame`` only R = U tight(exempt) - U padded(every
+           non-exempt tracking box). The target's padding (hair, ears, a
+           bystander's sliver beside or behind it) stays masked, and a face
+           overlapping the target keeps its whole padded mask.
+
+        Outside R the output equals the playback render, so a person who is
+        not a reveal target is never shown more than in normal playback.
+        """
+        paint = self.paint_cache if self.paint_merge_iou is not None else boxes
+        if not boxes and not paint:  # both empty together: same detections, same TTL
+            return frame
         exempt: set[int] = set()
-        if keep and exclusive:
+        if keep:
             others = [f for f in self.last_fresh if all(iou(f, kb) <= keep_iou for kb in keep)]
             owned = self._reveal_owned
             for idx, (b, _t, _r) in enumerate(boxes):
@@ -379,31 +472,26 @@ class FaceMasker:
                 own = k > 0.7 or (k > keep_iou and any(iou(b, o) > 0.9 for o in owned))
                 if own and all(iou(b, f) < k for f in others):
                     exempt.add(idx)
-        if exclusive:
-            self._reveal_owned = [boxes[i][0] for i in exempt]
-        for idx, ((x1, y1, x2, y2), _ttl, tier) in enumerate(boxes):
-            if exclusive:
-                if idx in exempt:
-                    continue
-            elif keep and any(iou((x1, y1, x2, y2), kb) > keep_iou for kb in keep):
-                continue
-            bw, bh = x2 - x1, y2 - y1
-            pad_x = int(bw * self.pad_ratio)
-            pad_y = int(bh * self.pad_ratio)
-            x1p, y1p = max(0, x1 - pad_x), max(0, y1 - pad_y)
-            x2p, y2p = min(w, x2 + pad_x), min(h, y2 + pad_y)
-            if x2p - x1p < 8 or y2p - y1p < 8:
-                continue
-            roi = out[y1p:y2p, x1p:x2p]
-            if roi.size == 0:
-                continue
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-            seed = (cx >> 5) * 7919 + (cy >> 5) * 31
-            try:
-                out[y1p:y2p, x1p:x2p] = _cubist_anonymize(roi, seed=seed, privacy_tier=tier)
-            except Exception:  # noqa: BLE001 — partial output must not escape strict masking
-                if not self.fail_closed:
-                    raise
-                log.exception("face anonymization failed; masking the full frame")
+        self._reveal_owned = [boxes[i][0] for i in exempt]
+        out = frame.copy()
+        for cached in paint:
+            if not self._paint(out, cached, anonymize):
                 return np.zeros_like(frame)
+        if not exempt:
+            return out
+        h, w = frame.shape[:2]
+        masked_rects = [self._pad_rect(boxes[i][0], w, h) for i in range(len(boxes)) if i not in exempt]
+        for i in sorted(exempt):
+            x1, y1, x2, y2 = boxes[i][0]
+            x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+            if x2 <= x1 or y2 <= y1:
+                continue
+            # R restricted to this target box (copying from ``frame`` is
+            # idempotent, so restoring per exempt box equals restoring the union).
+            restore = np.ones((y2 - y1, x2 - x1), dtype=bool)
+            for mx1, my1, mx2, my2 in masked_rects:
+                ix1, iy1, ix2, iy2 = max(x1, mx1), max(y1, my1), min(x2, mx2), min(y2, my2)
+                if ix2 > ix1 and iy2 > iy1:
+                    restore[iy1 - y1:iy2 - y1, ix1 - x1:ix2 - x1] = False
+            np.copyto(out[y1:y2, x1:x2], frame[y1:y2, x1:x2], where=restore[:, :, None])
         return out
