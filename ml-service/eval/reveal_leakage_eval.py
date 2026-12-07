@@ -21,10 +21,24 @@ tile (hair, neck and background included) the face CORE — the InsightFace box
 of the full-resolution portrait — is scored as well. Every rate carries a 95 %
 Wilson score interval (face-frames within a clip are correlated, so treat it
 as optimistic). Differences against ``playback_view`` are paired: exact
-two-sided McNemar on the discordant face-frames, and a clip bootstrap (10 000
-resamples of the clips, seed 20261207) of the difference in shown counts.
-A continuous check counts the face-frames on which a method leaves ANY larger
-untouched share of the bystander than playback does.
+two-sided McNemar on the discordant face-frames (DESCRIPTIVE only: it treats
+the correlated face-frames of a clip as independent), and a clip bootstrap
+(10 000 resamples of the clips, seed 20261207) of the difference in shown
+counts, which governs any significance claim. A continuous check counts the
+face-frames on which a method leaves ANY larger untouched share of the
+bystander than playback does. ``reveal`` is also paired against
+``reveal_dec6`` (the render it replaces) and ``live_pipeline`` (the masker of
+legacy baked recordings, which play a stored blurred MP4, not the view).
+
+'Shown' measures untouched pixels, not recognisability, and has no minimum
+visible area: the visible-tile fraction of every shown face-frame is reported.
+The "restored region" of a method is the set of pixels it leaves untouched
+that playback masks; its share of non-target ground-truth pixels is reported.
+In this harness both renders see identical detections, so for ``reveal`` the
+playback comparison is a construction check (the implementation equals or
+exceeds playback masking outside the target's tight box); the front-crossing
+scenarios are the adversarial test, because there a non-target's visible
+pixels lie INSIDE the target's tight box.
 
 Methods compared on identical clips, with the production detector
 (InsightFace buffalo_l) and the production masker settings:
@@ -50,8 +64,8 @@ Methods compared on identical clips, with the production detector
 * ``reveal`` — the CURRENT production reveal, run through
   ``RevealProcessor._find_target_boxes`` and ``RevealProcessor._selective_blur``
   with the production match cadence: the playback render (a second cache at
-  the view renderer's merge IoU), then only the target's tight box minus every
-  other tracked face's padded box copied back.
+  the view renderer's merge IoU) plus every other tracked face, then only the
+  target's tight box minus every other tracked face's padded box copied back.
 
 Every reveal method uses the production identity matcher
 (``RevealProcessor._find_target_boxes``: 640-px JPEG, cosine >= 0.45).
@@ -59,7 +73,11 @@ Every reveal method uses the production identity matcher
 Scenarios (``SCENARIOS``): ``cross`` and ``takeover`` (the original two),
 the same at 96 and 64 px faces, ``cross`` on procedural clutter, with motion
 blur + JPEG q40, with two bystanders (one behind the target, one in front),
-and with an augmented enrollment photo of the target.
+with an augmented enrollment photo of the target, and three adversarial
+crossings in which the bystander passes IN FRONT of the target (upright, and
+rotated 90 / 180 degrees so the detectors rarely find it). Totals are given
+over all scenarios and over distinct clip sets (``cross_aug_enroll`` re-uses
+the ``cross`` clips; ``two_bystanders`` counts only its front bystander).
 
 InsightFace ``detect_all`` is memoised per clip on the exact JPEG bytes (a
 pure function of its input), so every method gets the detections its own
@@ -112,6 +130,7 @@ THRESHOLD = 0.45
 SHOWN = 0.5  # a face-frame counts as shown when >= 50 % of its visible pixels are untouched
 SHOWN_STRICT = 0.2  # stricter: >= 20 % of its visible pixels untouched
 SHOWN_LEVELS = {"shown_ge_50": SHOWN, "shown_ge_20": SHOWN_STRICT}
+VISIBLE_FLOOR = 0.25  # reported: shown face-frames with >= 25 % of the tile visible
 WILSON_Z = 1.959963984540054  # two-sided 95 %
 BOOT_RESAMPLES = 10_000
 BOOT_SEED = 20261207
@@ -167,6 +186,8 @@ class Scenario:
     background: str = "plain"  # plain | clutter
     degrade: str = "none"  # none | jpeg40_blur
     enroll: str = "identical"  # identical | augmented
+    front: bool = False  # the bystander is drawn IN FRONT of the target
+    rot: int = 0  # bystander sprite rotated clockwise by 0 / 90 / 180 degrees
     note: str = ""
 
 
@@ -185,7 +206,19 @@ SCENARIOS: tuple[Scenario, ...] = (
                   "edge on f10 and is level with the target on f42"),
     Scenario("cross_aug_enroll", "cross", enroll="augmented",
              note="target embedding from an augmented copy of the target tile, seed 5000+k"),
+    # Adversarial (review 2): the bystander passes IN FRONT of the target, so
+    # its visible pixels lie inside the target's tight detection box.
+    Scenario("cross_front", "cross", front=True, note="cross with the bystander drawn in front of the target"),
+    Scenario("cross_front_r90", "cross", front=True, rot=90,
+             note="as cross_front, bystander rotated 90 degrees clockwise (rarely detected)"),
+    Scenario("cross_front_r180", "cross", front=True, rot=180,
+             note="as cross_front, bystander upside down (rarely detected)"),
 )
+# Scenarios that re-use another scenario's clips (same frames, other
+# enrollment) and roles whose face-frames repeat another scenario's: left out
+# of the "distinct" totals so no event is counted twice.
+DUPLICATE_SCENARIOS = {"cross_aug_enroll": "cross"}
+DISTINCT_ROLES = {"two_bystanders": ("front",)}
 SCENARIO_BY_NAME = {s.name: s for s in SCENARIOS}
 
 
@@ -261,9 +294,26 @@ def _positions(kind: str, size: int, u: float) -> dict[str, tuple[float, float] 
     return out
 
 
-def z_order(kind: str) -> list[str]:
+def z_order(kind: str, front: bool = False) -> list[str]:
     """Drawing order, first to last (the last is in front)."""
-    return ["bystander", "target", "front"] if kind == "two_bystanders" else ["bystander", "target"]
+    if kind == "two_bystanders":
+        return ["bystander", "target", "front"]
+    return ["target", "bystander"] if front else ["bystander", "target"]
+
+
+_ROTATIONS = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180}
+
+
+def rotate_box_frac(box: tuple[float, float, float, float], rot: int) -> tuple[float, float, float, float]:
+    """A box in fractions of a square image, after rotating the image clockwise."""
+    x1, y1, x2, y2 = box
+    if rot == 0:
+        return box
+    if rot == 90:
+        return (1 - y2, x1, 1 - y1, x2)
+    if rot == 180:
+        return (1 - x2, 1 - y2, 1 - x1, 1 - y1)
+    raise ValueError(rot)
 
 
 def pair_for(k: int, files: list[Path], kind: str) -> dict[str, Path]:
@@ -283,8 +333,10 @@ def make_clip(scn: Scenario, k: int, files: list[Path]):
     """Frames, per-frame ground-truth boxes {role: box | None} and the sprites."""
     roles = pair_for(k, files, scn.kind)
     sprites = {r: _face(p, scn.size) for r, p in roles.items()}
+    if scn.rot:
+        sprites["bystander"] = cv2.rotate(sprites["bystander"], _ROTATIONS[scn.rot])
     bg = _background() if scn.background == "plain" else _background_clutter(3000 + k)
-    order = [r for r in z_order(scn.kind) if r in roles]
+    order = [r for r in z_order(scn.kind, scn.front) if r in roles]
 
     def paste(fr, r, p):
         x, y = p
@@ -543,6 +595,16 @@ def _engine(memo: bool) -> _MemoEngine:
     return _ENGINE
 
 
+def _structural_anonymiser() -> None:
+    """``--structural``: every painted pixel becomes 255 and source frames are
+    clipped to 254, so 'untouched' means exactly 'not painted'. A cubist
+    mosaic can reproduce a source pixel by chance (often on the smooth
+    background), which adds noise to the any-excess counts of a real run."""
+    import recording_pipeline
+
+    recording_pipeline._cubist_anonymize = lambda roi, seed=0, privacy_tier="standard": np.full_like(roi, 255)
+
+
 def _core_box(engine, path: Path) -> tuple[float, float, float, float]:
     """The face core: the largest InsightFace box on the full-resolution square
     crop, as fractions of the crop (fallback: the central 50 %)."""
@@ -565,14 +627,21 @@ def _enroll(engine, img):
 
 def run_clip(args) -> dict:
     """Every method on clip k of a scenario; per-face-frame untouched shares."""
-    scn_name, k, faces_dir, methods, memo = args
+    scn_name, k, faces_dir, methods, memo, *rest = args
+    structural = bool(rest and rest[0])
     scn = SCENARIO_BY_NAME[scn_name]
     eng = _engine(memo)
     eng.clear()
+    if structural:
+        _structural_anonymiser()
     files = sorted(p for p in Path(faces_dir).iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     frames, gt, sprites, roles = make_clip(scn, k, files)
+    if structural:
+        frames = [np.minimum(f, 254) for f in frames]
     core = {r: _core_box(eng, p) for r, p in roles.items()}
-    order = [r for r in z_order(scn.kind) if r in roles]
+    if scn.rot:
+        core["bystander"] = rotate_box_frac(core["bystander"], scn.rot)
+    order = [r for r in z_order(scn.kind, scn.front) if r in roles]
     vms = [visible_masks(g, order, scn.size, core) for g in gt]
     rec = {"scenario": scn_name, "k": k, "roles": {r: p.name for r, p in roles.items()}, "methods": {}}
     emb = _enroll(eng, sprites["target"])
@@ -586,9 +655,34 @@ def run_clip(args) -> dict:
     if emb is None:
         rec["skipped"] = True
         return rec
-    for method in methods:
+    # Frame-coordinate visible masks: the target, and every other person.
+    tgt_px, other_px = [], []
+    for vm in vms:
+        t_m, o_m = np.zeros((H, W), bool), np.zeros((H, W), bool)
+        for r, (box, vis, _c) in vm.items():
+            x1, y1, x2, y2 = box
+            (t_m if r == "target" else o_m)[y1:y2, x1:x2] |= vis
+        tgt_px.append(t_m)
+        other_px.append(o_m)
+    pb_untouched = None
+    for method in sorted(methods, key=lambda m: m != REFERENCE):  # playback first
         load0 = os.getloadavg()
         outs, spf = run_method(method, eng, emb, frames)
+        untouched = [np.all(out == src, axis=2) for out, src in zip(outs, frames)]
+        restored = None
+        if method == REFERENCE:
+            pb_untouched = untouched
+        elif pb_untouched is not None:
+            # "Restored" = left untouched by this method but masked by playback.
+            restored = {"px": 0, "nontarget_px": 0, "target_px": 0, "frames_with_nontarget": 0}
+            for un, pu, tm, om in zip(untouched, pb_untouched, tgt_px, other_px):
+                rs = un & ~pu
+                n_o = int((rs & om).sum())
+                restored["px"] += int(rs.sum())
+                restored["nontarget_px"] += n_o
+                restored["target_px"] += int((rs & tm).sum())
+                restored["frames_with_nontarget"] += int(n_o > 0)
+        del untouched
         rows = []
         for out, src, vm in zip(outs, frames, vms):
             t_box, t_vis, t_core = vm["target"]
@@ -602,51 +696,110 @@ def run_clip(args) -> dict:
                                  _untouched_share(out, src, b_box, b_core), int(b_vis.sum()), int(b_core.sum())])
             rows.append(row)
         rec["methods"][method] = {"rows": rows, "sec_per_frame": spf, "load_before": load0,
-                                  "load_after": os.getloadavg()}
+                                  "load_after": os.getloadavg(), "restored_vs_playback": restored}
     rec["detector_calls"] = eng.calls
     return rec
 
 
 # ── aggregation ──────────────────────────────────────────────────────────
-def _bystander_arrays(clips, method):
-    """Per clip: arrays (tile share, core share, visible core px) over bystander face-frames."""
+def _bystander_arrays(clips, method, roles=None):
+    """Per clip: arrays (tile share, core share, visible core px, visible tile px)
+    over bystander face-frames (only ``roles`` when given)."""
     out = []
     for rec in clips:
-        t, c, nc = [], [], []
+        t, c, nc, nv = [], [], [], []
         for row in rec["methods"][method]["rows"]:
-            for _r, tile, core, _n, ncore in row["b"]:
+            for r, tile, core, nvis, ncore in row["b"]:
+                if roles is not None and r not in roles:
+                    continue
                 t.append(tile)
                 c.append(core)
                 nc.append(ncore)
-        out.append((np.array(t), np.array(c), np.array(nc)))
+                nv.append(nvis)
+        out.append((np.array(t), np.array(c), np.array(nc), np.array(nv)))
     return out
 
 
-def summarize(clips: list[dict], method: str) -> dict:
+def _paired(bt, ref) -> dict:
+    """Paired bystander comparison of a method (bt) against a reference (ref).
+
+    The exact McNemar test treats face-frames as independent; face-frames of
+    one clip are correlated, so it is DESCRIPTIVE. Significance: the clip
+    bootstrap interval of the difference in shown counts."""
+    paired = {}
+    for lvl, thr in SHOWN_LEVELS.items():
+        b = int(sum(int(((x[0] >= thr) & (r[0] < thr)).sum()) for x, r in zip(bt, ref)))
+        c = int(sum(int(((x[0] < thr) & (r[0] >= thr)).sum()) for x, r in zip(bt, ref)))
+        m_c = [int((x[0] >= thr).sum()) for x in bt]
+        p_c = [int((r[0] >= thr).sum()) for r in ref]
+        paired[lvl] = {"reveal_only": b, "playback_only": c, "method_only": b, "reference_only": c,
+                       "mcnemar_exact_p_descriptive": round(mcnemar_exact(b, c), 6),
+                       "mcnemar_exact_p": round(mcnemar_exact(b, c), 6),
+                       "diff_count": sum(m_c) - sum(p_c), "bootstrap95_diff_count": clip_bootstrap(m_c, p_c)}
+    excess_t = [x[0] - r[0] for x, r in zip(bt, ref)]
+    excess_c = [np.where(x[2] > 0, x[1] - r[1], 0.0) for x, r in zip(bt, ref)]
+    paired["any_excess"] = {
+        "tile_face_frames": int(sum(int((e > 0).sum()) for e in excess_t)),
+        "tile_max": round(float(max((e.max() for e in excess_t if len(e)), default=0.0)), 4),
+        "core_face_frames": int(sum(int((e > 0).sum()) for e in excess_c)),
+        "core_max": round(float(max((e.max() for e in excess_c if len(e)), default=0.0)), 4)}
+    return paired
+
+
+def _shown_area(bt, size: int) -> dict:
+    """How much of the bystander was visible on its shown face-frames: a
+    'shown' face-frame may be an 11-px sliver."""
+    out = {}
+    tile = float(size * size)
+    for lvl, thr in SHOWN_LEVELS.items():
+        frac, core = [], 0
+        for x in bt:
+            sel = x[0] >= thr
+            frac.extend((x[3][sel] / tile).tolist())
+            core += int(((x[2] > 0) & sel).sum())
+        q = (np.percentile(frac, [0, 25, 50, 75, 100]).round(3).tolist() if frac else None)
+        out[lvl] = {"count": len(frac), "visible_tile_frac_q0_25_50_75_100": q,
+                    "with_visible_core": core,
+                    "with_visible_tile_ge_25pct": int(sum(f >= VISIBLE_FLOOR for f in frac))}
+    return out
+
+
+
+def _paired_references(method: str, methods) -> list[str]:
+    refs = [REFERENCE] if method != REFERENCE else []
+    if method == "reveal":
+        refs += [m for m in ("reveal_dec6", "live_pipeline") if m in methods]
+    return refs
+
+
+def summarize(clips: list[dict], method: str, methods=METHODS) -> dict:
+    scn = SCENARIO_BY_NAME[clips[0]["scenario"]] if clips else None
     bt = _bystander_arrays(clips, method)
-    ref = _bystander_arrays(clips, REFERENCE)
     nb = int(sum(len(x[0]) for x in bt))
     res: dict = {"bystander": {"frames": nb}}
     for lvl, thr in SHOWN_LEVELS.items():
         per_clip = [int((x[0] >= thr).sum()) for x in bt]
         res["bystander"][lvl] = {**_rate(sum(per_clip), nb), "per_clip": per_clip}
-    if method != REFERENCE:
-        paired = {}
+    roles = sorted({r for rec in clips for row in rec["methods"][method]["rows"] for r, *_ in row["b"]})
+    res["bystander"]["by_role"] = {}
+    for role in roles:
+        br = _bystander_arrays(clips, method, (role,))
+        d = {"frames": int(sum(len(x[0]) for x in br))}
         for lvl, thr in SHOWN_LEVELS.items():
-            b = int(sum(int(((x[0] >= thr) & (r[0] < thr)).sum()) for x, r in zip(bt, ref)))
-            c = int(sum(int(((x[0] < thr) & (r[0] >= thr)).sum()) for x, r in zip(bt, ref)))
-            m_c = [int((x[0] >= thr).sum()) for x in bt]
-            p_c = [int((r[0] >= thr).sum()) for r in ref]
-            paired[lvl] = {"reveal_only": b, "playback_only": c, "mcnemar_exact_p": round(mcnemar_exact(b, c), 6),
-                           "diff_count": sum(m_c) - sum(p_c), "bootstrap95_diff_count": clip_bootstrap(m_c, p_c)}
-        excess_t = [x[0] - r[0] for x, r in zip(bt, ref)]
-        excess_c = [np.where(x[2] > 0, x[1] - r[1], 0.0) for x, r in zip(bt, ref)]
-        paired["any_excess"] = {
-            "tile_face_frames": int(sum(int((e > 0).sum()) for e in excess_t)),
-            "tile_max": round(float(max((e.max() for e in excess_t if len(e)), default=0.0)), 4),
-            "core_face_frames": int(sum(int((e > 0).sum()) for e in excess_c)),
-            "core_max": round(float(max((e.max() for e in excess_c if len(e)), default=0.0)), 4)}
-        res["paired_vs_playback_view"] = paired
+            d[lvl] = int(sum(int((x[0] >= thr).sum()) for x in br))
+        if method != REFERENCE:
+            p = _paired(br, _bystander_arrays(clips, REFERENCE, (role,)))
+            d["reveal_only"] = {lvl: p[lvl]["reveal_only"] for lvl in SHOWN_LEVELS}
+        res["bystander"]["by_role"][role] = d
+    if scn is not None:
+        res["bystander"]["shown_visible_area"] = _shown_area(bt, scn.size)
+    for ref in _paired_references(method, methods):
+        res[f"paired_vs_{ref}"] = _paired(bt, _bystander_arrays(clips, ref))
+    restored = [rec["methods"][method].get("restored_vs_playback") for rec in clips]
+    if restored and all(r is not None for r in restored):
+        tot = {k: int(sum(r[k] for r in restored)) for k in restored[0]}
+        tot["nontarget_share"] = round(tot["nontarget_px"] / tot["px"], 4) if tot["px"] else None
+        res["restored_vs_playback"] = tot
     ncv = int(sum(int((x[2] > 0).sum()) for x in bt))
     res["bystander_core"] = {"frames_with_visible_core": ncv}
     for lvl, thr in SHOWN_LEVELS.items():
@@ -657,7 +810,7 @@ def summarize(clips: list[dict], method: str) -> dict:
     for name, col, thr in (("tile_ge50", 0, .5), ("core_ge50", 1, .5), ("core_ge90", 1, .9)):
         per_clip = [int((x[:, col] >= thr).sum()) for x in tt]
         res["target"][name] = {**_rate(sum(per_clip), nt), "per_clip": per_clip}
-    if method != "reveal_dec6" and method.startswith("reveal"):
+    if method != "reveal_dec6" and method.startswith("reveal") and "reveal_dec6" in methods:
         tr = [np.array([row["t"] for row in rec["methods"]["reveal_dec6"]["rows"]]) for rec in clips]
         pv = {}
         for name, col, thr in (("tile_ge50", 0, .5), ("core_ge50", 1, .5), ("core_ge90", 1, .9)):
@@ -677,6 +830,75 @@ def summarize(clips: list[dict], method: str) -> dict:
     return res
 
 
+def _totals(results: dict, m: str, methods, *, distinct: bool) -> dict:
+    t = {"bystander_frames": 0, "target_frames": 0, "reveal_only": {lvl: 0 for lvl in SHOWN_LEVELS},
+         "shown": {lvl: 0 for lvl in SHOWN_LEVELS}, "playback_shown": {lvl: 0 for lvl in SHOWN_LEVELS},
+         "any_excess_tile": 0, "any_excess_core": 0, "target_tile_ge50": 0, "target_core_ge50": 0,
+         "target_core_ge90": 0, "invariant_per_face_frame": True, "invariant_aggregate": True,
+         "scenarios": []}
+    for ref in _paired_references(m, methods):
+        if ref != REFERENCE:
+            t[f"vs_{ref}"] = {"method_only": {lvl: 0 for lvl in SHOWN_LEVELS},
+                              "reference_only": {lvl: 0 for lvl in SHOWN_LEVELS}, "any_excess_tile": 0}
+    restored = {"px": 0, "nontarget_px": 0, "target_px": 0, "frames_with_nontarget": 0}
+    have_restored = False
+    for scn, by_m in results.items():
+        if distinct and scn in DUPLICATE_SCENARIOS:
+            continue
+        t["scenarios"].append(scn)
+        r, p = by_m[m], by_m[REFERENCE]
+        t["target_frames"] += r["target"]["frames"]
+        for name in ("tile_ge50", "core_ge50", "core_ge90"):
+            t[f"target_{name}"] += r["target"][name]["count"]
+        roles = DISTINCT_ROLES.get(scn) if distinct else None
+        if roles is None:
+            rb, pb = r["bystander"], p["bystander"]
+            t["bystander_frames"] += rb["frames"]
+            shown = {lvl: rb[lvl]["count"] for lvl in SHOWN_LEVELS}
+            pshown = {lvl: pb[lvl]["count"] for lvl in SHOWN_LEVELS}
+            ro = ({lvl: r["paired_vs_playback_view"][lvl]["reveal_only"] for lvl in SHOWN_LEVELS}
+                  if m != REFERENCE else None)
+        else:
+            rr = [r["bystander"]["by_role"][x] for x in roles if x in r["bystander"]["by_role"]]
+            pr = [p["bystander"]["by_role"][x] for x in roles if x in p["bystander"]["by_role"]]
+            t["bystander_frames"] += sum(x["frames"] for x in rr)
+            shown = {lvl: sum(x[lvl] for x in rr) for lvl in SHOWN_LEVELS}
+            pshown = {lvl: sum(x[lvl] for x in pr) for lvl in SHOWN_LEVELS}
+            ro = ({lvl: sum(x["reveal_only"][lvl] for x in rr) for lvl in SHOWN_LEVELS}
+                  if m != REFERENCE else None)
+        for lvl in SHOWN_LEVELS:
+            t["shown"][lvl] += shown[lvl]
+            t["playback_shown"][lvl] += pshown[lvl]
+            if shown[lvl] > pshown[lvl]:
+                t["invariant_aggregate"] = False
+            if ro is not None:
+                t["reveal_only"][lvl] += ro[lvl]
+                if ro[lvl]:
+                    t["invariant_per_face_frame"] = False
+        if m != REFERENCE and roles is None:
+            t["any_excess_tile"] += r["paired_vs_playback_view"]["any_excess"]["tile_face_frames"]
+            t["any_excess_core"] += r["paired_vs_playback_view"]["any_excess"]["core_face_frames"]
+            for ref in _paired_references(m, methods):
+                if ref != REFERENCE and f"paired_vs_{ref}" in r:
+                    for lvl in SHOWN_LEVELS:
+                        t[f"vs_{ref}"]["method_only"][lvl] += r[f"paired_vs_{ref}"][lvl]["method_only"]
+                        t[f"vs_{ref}"]["reference_only"][lvl] += r[f"paired_vs_{ref}"][lvl]["reference_only"]
+                    t[f"vs_{ref}"]["any_excess_tile"] += r[f"paired_vs_{ref}"]["any_excess"]["tile_face_frames"]
+        if r.get("restored_vs_playback"):
+            have_restored = True
+            for k in restored:
+                restored[k] += r["restored_vs_playback"][k]
+    if have_restored:
+        restored["nontarget_share"] = round(restored["nontarget_px"] / restored["px"], 4) if restored["px"] else None
+        t["restored_vs_playback"] = restored
+    if distinct:
+        t["note"] = ("scenarios sharing clips counted once: " + ", ".join(f"{k} (= {v})" for k, v in
+                     DUPLICATE_SCENARIOS.items()) + " left out; " + ", ".join(
+                     f"{k}: bystander roles {list(v)} only" for k, v in DISTINCT_ROLES.items())
+                     + "; any-excess and paired-vs-other-method counts skip role-filtered scenarios")
+    return t
+
+
 def aggregate(records: list[dict], methods: list[str]) -> dict:
     by_scn: dict[str, list[dict]] = {}
     for rec in records:
@@ -687,34 +909,10 @@ def aggregate(records: list[dict], methods: list[str]) -> dict:
         meta[scn] = {"clips": len(clips), "skipped": sorted(r["k"] for r in by_scn[scn] if r.get("skipped")),
                      "note": SCENARIO_BY_NAME[scn].note,
                      "enroll": {r["k"]: r["enroll"] for r in by_scn[scn] if r.get("enroll")}}
-        results[scn] = {m: summarize(clips, m) for m in methods}
-    totals = {}
-    for m in methods:
-        t = {"bystander_frames": 0, "target_frames": 0, "reveal_only": {lvl: 0 for lvl in SHOWN_LEVELS},
-             "shown": {lvl: 0 for lvl in SHOWN_LEVELS}, "playback_shown": {lvl: 0 for lvl in SHOWN_LEVELS},
-             "any_excess_tile": 0, "any_excess_core": 0, "target_tile_ge50": 0, "target_core_ge50": 0,
-             "target_core_ge90": 0, "invariant_per_face_frame": True, "invariant_aggregate": True}
-        for scn, by_m in results.items():
-            r, p = by_m[m], by_m[REFERENCE]
-            t["bystander_frames"] += r["bystander"]["frames"]
-            t["target_frames"] += r["target"]["frames"]
-            for name in ("tile_ge50", "core_ge50", "core_ge90"):
-                t[f"target_{name}"] += r["target"][name]["count"]
-            for lvl in SHOWN_LEVELS:
-                t["shown"][lvl] += r["bystander"][lvl]["count"]
-                t["playback_shown"][lvl] += p["bystander"][lvl]["count"]
-                if r["bystander"][lvl]["count"] > p["bystander"][lvl]["count"]:
-                    t["invariant_aggregate"] = False
-                if m != REFERENCE:
-                    ro = r["paired_vs_playback_view"][lvl]["reveal_only"]
-                    t["reveal_only"][lvl] += ro
-                    if ro:
-                        t["invariant_per_face_frame"] = False
-            if m != REFERENCE:
-                t["any_excess_tile"] += r["paired_vs_playback_view"]["any_excess"]["tile_face_frames"]
-                t["any_excess_core"] += r["paired_vs_playback_view"]["any_excess"]["core_face_frames"]
-        totals[m] = t
-    return {"results": results, "scenarios": meta, "totals": totals}
+        results[scn] = {m: summarize(clips, m, methods) for m in methods}
+    totals = {m: _totals(results, m, methods, distinct=False) for m in methods}
+    distinct = {m: _totals(results, m, methods, distinct=True) for m in methods}
+    return {"results": results, "scenarios": meta, "totals": totals, "totals_distinct": distinct}
 
 
 def _fmt_ci(r) -> str:
@@ -722,19 +920,47 @@ def _fmt_ci(r) -> str:
     return f"{r['count']} [{100 * ci[0]:.1f}–{100 * ci[1]:.1f} %]" if ci else str(r["count"])
 
 
+def _totals_table(title: str, totals: dict, note: str = "") -> list[str]:
+    lines = ["", f"## {title}", ""]
+    if note:
+        lines += [note, ""]
+    lines += ["| method | invariant per face-frame | invariant aggregate | shown ≥50 / ≥20 (playback) "
+              "| reveal-only ≥50 / ≥20 | excess tile / core | target tile ≥50 | core ≥50 | core ≥90 |",
+              "|---|---|---|---|---|---|---|---|---|"]
+    for m, t in totals.items():
+        ref = m == REFERENCE
+        lines.append(
+            f"| {m} | {'—' if ref else ('yes' if t['invariant_per_face_frame'] else 'NO')} "
+            f"| {'—' if ref else ('yes' if t['invariant_aggregate'] else 'NO')} "
+            f"| {t['shown']['shown_ge_50']} / {t['shown']['shown_ge_20']} ({t['playback_shown']['shown_ge_50']} / "
+            f"{t['playback_shown']['shown_ge_20']}) of {t['bystander_frames']} "
+            f"| {'—' if ref else str(t['reveal_only']['shown_ge_50']) + ' / ' + str(t['reveal_only']['shown_ge_20'])} "
+            f"| {'—' if ref else str(t['any_excess_tile']) + ' / ' + str(t['any_excess_core'])} "
+            f"| {t['target_tile_ge50']}/{t['target_frames']} | {t['target_core_ge50']} | {t['target_core_ge90']} |")
+    return lines
+
+
 def markdown(report: dict) -> str:
     lines = [
-        "# RQ2 — bystander leakage in reveal output vs normal playback",
+        "# RQ2 — bystander leakage in reveal output vs normal playback"
+        + (" (STRUCTURAL run)" if report.get("structural") else ""),
         "",
+        *(["STRUCTURAL run (`--structural`): painted pixels are 255 and sources are clipped to 254, so "
+           "'untouched' means exactly 'not painted' — no cubist-mosaic coincidences. Target and bystander "
+           "counts are those of the masks' geometry, not of the real mosaic.", ""]
+          if report.get("structural") else []),
         f"Clips per scenario: {report['clips']}; {report['frames_per_clip']} frames of {report['frame_size'][0]}×"
-        f"{report['frame_size'][1]}. 'shown' = ≥50 % / ≥20 % of the bystander's VISIBLE tile pixels untouched. "
-        "Reveal-only / playback-only = discordant face-frames against playback_view (exact McNemar p); "
-        "boot95 = clip-bootstrap 95 % interval of the difference in shown counts; excess = face-frames with ANY "
+        f"{report['frame_size'][1]}. 'shown' = ≥50 % / ≥20 % of the bystander's VISIBLE tile pixels untouched "
+        "(untouched pixels, not recognisability; no minimum visible area — see the visible-area table). "
+        "Reveal-only / playback-only = discordant face-frames against playback_view; McNemar p is exact but "
+        "treats correlated face-frames as independent, so it is DESCRIPTIVE — boot95 (clip-bootstrap 95 % interval "
+        "of the difference in shown counts) governs any significance claim. excess = face-frames with ANY "
         "larger untouched share than playback (tile / face core). Target: tile ≥50 %, face core ≥50 % / ≥90 % "
         "untouched. Historic methods: " + "; ".join(f"`{k}` = {v}" for k, v in HISTORY.items()) + ".",
         "",
-        "| scenario | method | bystander shown ≥50 % | ≥20 % | reveal-only / playback-only ≥50; ≥20 | McNemar p ≥50 / ≥20 "
-        "| boot95 Δcount ≥50; ≥20 | excess tile / core | target tile ≥50 | core ≥50 | core ≥90 | ms/frame (load) |",
+        "| scenario | method | bystander shown ≥50 % | ≥20 % | reveal-only / playback-only ≥50; ≥20 | McNemar p "
+        "(descriptive) ≥50 / ≥20 | boot95 Δcount ≥50; ≥20 | excess tile / core | target tile ≥50 | core ≥50 "
+        "| core ≥90 | ms/frame (load) |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for scn, by_m in report["results"].items():
@@ -755,20 +981,57 @@ def markdown(report: dict) -> str:
                 f"| {bs} | {ex} | {t['tile_ge50']['count']}/{t['frames']} | {t['core_ge50']['count']} "
                 f"| {t['core_ge90']['count']} | {r['ms_per_frame_median']} ({r['load_1min_range'][0]}–"
                 f"{r['load_1min_range'][1]}) |")
-    lines += ["", "## Totals over all scenarios", "",
-              "| method | invariant per face-frame | invariant aggregate | shown ≥50 / ≥20 (playback) | reveal-only ≥50 / ≥20 "
-              "| excess tile / core | target tile ≥50 | core ≥50 | core ≥90 |",
-              "|---|---|---|---|---|---|---|---|---|"]
-    for m, t in report["totals"].items():
-        ref = m == REFERENCE
-        lines.append(
-            f"| {m} | {'—' if ref else ('yes' if t['invariant_per_face_frame'] else 'NO')} "
-            f"| {'—' if ref else ('yes' if t['invariant_aggregate'] else 'NO')} "
-            f"| {t['shown']['shown_ge_50']} / {t['shown']['shown_ge_20']} ({t['playback_shown']['shown_ge_50']} / "
-            f"{t['playback_shown']['shown_ge_20']}) of {t['bystander_frames']} "
-            f"| {'—' if ref else str(t['reveal_only']['shown_ge_50']) + ' / ' + str(t['reveal_only']['shown_ge_20'])} "
-            f"| {'—' if ref else str(t['any_excess_tile']) + ' / ' + str(t['any_excess_core'])} "
-            f"| {t['target_tile_ge50']}/{t['target_frames']} | {t['target_core_ge50']} | {t['target_core_ge90']} |")
+    lines += ["", "## `reveal` against the previous reveal and against baked playback", "",
+              "Paired bystander face-frames. `reveal_dec6` = the reveal it replaces (its own detection settings, "
+              "Haar minSize 20). `live_pipeline` = the masker of legacy BAKED recordings (blur_strategy='baked'), "
+              "which play the stored blurred MP4 instead of the on-demand view. method-only / reference-only at "
+              "≥50 %; ≥20 %; excess = face-frames with any larger untouched tile share than the reference.", "",
+              "| scenario | vs reveal_dec6: reveal-only / dec6-only ≥50; ≥20 | excess | boot95 ≥50; ≥20 "
+              "| vs live_pipeline: reveal-only / live-only ≥50; ≥20 | excess | boot95 ≥50; ≥20 |",
+              "|---|---|---|---|---|---|---|"]
+    for scn, by_m in report["results"].items():
+        r = by_m.get("reveal")
+        if not r:
+            continue
+        cells = []
+        for ref in ("reveal_dec6", "live_pipeline"):
+            p = r.get(f"paired_vs_{ref}")
+            if not p:
+                cells += ["—", "—", "—"]
+                continue
+            cells += [f"{p['shown_ge_50']['method_only']}/{p['shown_ge_50']['reference_only']}; "
+                      f"{p['shown_ge_20']['method_only']}/{p['shown_ge_20']['reference_only']}",
+                      f"{p['any_excess']['tile_face_frames']} (max {p['any_excess']['tile_max']})",
+                      f"{p['shown_ge_50']['bootstrap95_diff_count']}; {p['shown_ge_20']['bootstrap95_diff_count']}"]
+        lines.append(f"| {scn} | " + " | ".join(cells) + " |")
+    lines += ["", "## Restored region (pixels a reveal leaves untouched that playback masks)", "",
+              "Construction check for `reveal`: outside the target's tight box it never leaves a pixel untouched "
+              "that playback masks (given identical detections), so its restored region lies in the target's box. "
+              "nontarget px = restored pixels that belong to a VISIBLE non-target person (ground truth); share = "
+              "nontarget / all restored px; frames = frames with any non-target restored pixel (of clips × 60).", "",
+              "| scenario | method | restored px | target px | nontarget px | nontarget share | frames with nontarget |",
+              "|---|---|---|---|---|---|---|"]
+    for scn, by_m in report["results"].items():
+        for m, r in by_m.items():
+            rv = r.get("restored_vs_playback")
+            if rv and m.startswith("reveal"):
+                lines.append(f"| {scn} | {m} | {rv['px']} | {rv['target_px']} | {rv['nontarget_px']} "
+                             f"| {rv['nontarget_share']} | {rv['frames_with_nontarget']} |")
+    lines += ["", "## Visible area of the 'shown' bystander face-frames", "",
+              f"Visible tile fraction (quartiles q0/25/50/75/100) of the bystander on its shown face-frames, how many "
+              f"had any visible face-core pixel, and how many had ≥{int(VISIBLE_FLOOR * 100)} % of the tile visible.",
+              "", "| scenario | method | level | shown | visible-tile quartiles | with visible core "
+              f"| visible ≥{int(VISIBLE_FLOOR * 100)} % |", "|---|---|---|---|---|---|---|"]
+    for scn, by_m in report["results"].items():
+        for m, r in by_m.items():
+            for lvl, v in r["bystander"].get("shown_visible_area", {}).items():
+                if v["count"]:
+                    lines.append(f"| {scn} | {m} | {lvl} | {v['count']} | {v['visible_tile_frac_q0_25_50_75_100']} "
+                                 f"| {v['with_visible_core']} | {v['with_visible_tile_ge_25pct']} |")
+    any_d = next(iter(report["totals_distinct"].values()), {})
+    lines += _totals_table("Totals over distinct clip sets", report["totals_distinct"], any_d.get("note", ""))
+    lines += _totals_table("Totals over all scenarios (counts clips shared by scenarios more than once)",
+                           report["totals"])
     return "\n".join(lines) + "\n"
 
 
@@ -782,6 +1045,8 @@ def main() -> int:
     ap.add_argument("--methods", default=",".join(METHODS))
     ap.add_argument("--workers", type=int, default=1, help="processes (each loads its own InsightFace)")
     ap.add_argument("--no-memo", action="store_true", help="call the detector for every request")
+    ap.add_argument("--structural", action="store_true",
+                    help="paint 255 and clip sources to 254: untouched = not painted (no mosaic coincidences)")
     a = ap.parse_args()
     files = sorted(p for p in a.faces.iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     if len(files) < 4:
@@ -796,7 +1061,7 @@ def main() -> int:
             methods.append(m)
     methods = [m for m in METHODS if m in methods]
     scns = [s for s in a.scenarios.split(",") if s]
-    tasks = [(s, k, str(a.faces), methods, not a.no_memo) for s in scns for k in range(n_clips)]
+    tasks = [(s, k, str(a.faces), methods, not a.no_memo, a.structural) for s in scns for k in range(n_clips)]
     load0, t0 = os.getloadavg(), time.time()
     if a.workers <= 1:
         records = [run_clip(t) for t in tasks]
@@ -810,7 +1075,7 @@ def main() -> int:
               "shown_thresholds": SHOWN_LEVELS, "interval": "wilson_95", "paired": "exact McNemar + clip bootstrap",
               "bootstrap": {"resamples": BOOT_RESAMPLES, "seed": BOOT_SEED}, "match_threshold": THRESHOLD,
               "matcher": "RevealProcessor._find_target_boxes", "detector_memo": not a.no_memo,
-              "cv2_threads": 1, "methods": methods, "history": HISTORY,
+              "cv2_threads": 1, "methods": methods, "history": HISTORY, "structural": a.structural,
               "run": {"wall_s": round(time.time() - t0, 1), "load_start": load0, "load_end": os.getloadavg(),
                       "workers": a.workers},
               **agg}

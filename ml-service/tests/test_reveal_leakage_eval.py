@@ -22,7 +22,7 @@ def test_methods_and_thresholds():
 
 def test_scenarios():
     names = [s.name for s in ev.SCENARIOS]
-    assert names[:2] == ["cross", "takeover"] and len(names) == len(set(names)) == 10
+    assert names[:2] == ["cross", "takeover"] and len(names) == len(set(names)) == 13
     for s in ev.SCENARIOS:
         for i in range(ev.FRAMES):
             for p in ev._positions(s.kind, s.size, i).values():
@@ -104,3 +104,56 @@ def test_unknown_method_is_refused():
         ev.run_method("playback", None, None, frames)
     with pytest.raises(ValueError):
         ev.run_method("reveal_fixed", None, None, frames)
+
+
+def test_front_crossings_draw_the_bystander_in_front():
+    assert ev.z_order("cross") == ["bystander", "target"]
+    assert ev.z_order("cross", front=True) == ["target", "bystander"]
+    assert ev.z_order("two_bystanders") == ["bystander", "target", "front"]
+    front = {s.name: s for s in ev.SCENARIOS if s.front}
+    assert set(front) == {"cross_front", "cross_front_r90", "cross_front_r180"}
+    assert {s.rot for s in front.values()} == {0, 90, 180}
+    assert ev.DUPLICATE_SCENARIOS == {"cross_aug_enroll": "cross"}
+
+
+@pytest.mark.parametrize("rot,code", [(90, "ROTATE_90_CLOCKWISE"), (180, "ROTATE_180")])
+def test_rotated_core_box_follows_the_rotated_sprite(rot, code):
+    img = np.zeros((100, 100), np.uint8)
+    img[10:30, 50:90] = 255  # box (0.5, 0.1, 0.9, 0.3)
+    rotated = ev.cv2.rotate(img, getattr(ev.cv2, code))
+    ys, xs = np.nonzero(rotated)
+    got = (xs.min() / 100, ys.min() / 100, (xs.max() + 1) / 100, (ys.max() + 1) / 100)
+    assert ev.rotate_box_frac((0.5, 0.1, 0.9, 0.3), rot) == pytest.approx(got)
+
+
+def _fake_clip(scn, k, rows_by_method):
+    return {"scenario": scn, "k": k, "methods": {
+        m: {"rows": rows, "sec_per_frame": 0.1, "load_before": (1, 1, 1), "load_after": (1, 1, 1),
+            "restored_vs_playback": None if m == ev.REFERENCE else
+            {"px": 10, "nontarget_px": 2, "target_px": 8, "frames_with_nontarget": 1}}
+        for m, rows in rows_by_method.items()}}
+
+
+def test_distinct_totals_count_shared_clips_once():
+    methods = ["playback_view", "reveal_dec6", "reveal"]
+    shown = {"t": [0.0, 0.0], "b": [["bystander", 0.9, 0.9, 100, 10]]}
+    hidden = {"t": [0.0, 0.0], "b": [["bystander", 0.0, 0.0, 100, 10]]}
+    rows = {"playback_view": [hidden], "reveal_dec6": [shown], "reveal": [hidden]}
+    two = {"t": [0.0, 0.0], "b": [["bystander", 0.9, 0.9, 100, 10], ["front", 0.0, 0.0, 100, 10]]}
+    rows2 = {"playback_view": [hidden | {"b": hidden["b"] + [["front", 0.0, 0.0, 100, 10]]}],
+             "reveal_dec6": [two], "reveal": [two]}
+    recs = [_fake_clip("cross", 0, rows), _fake_clip("cross_aug_enroll", 0, rows),
+            _fake_clip("two_bystanders", 0, rows2)]
+    agg = ev.aggregate(recs, methods)
+    assert agg["totals"]["reveal_dec6"]["reveal_only"]["shown_ge_50"] == 3
+    d = agg["totals_distinct"]["reveal_dec6"]
+    assert d["reveal_only"]["shown_ge_50"] == 1 and d["bystander_frames"] == 2
+    assert d["scenarios"] == ["cross", "two_bystanders"]
+    assert agg["totals"]["reveal"]["reveal_only"]["shown_ge_50"] == 1
+    assert agg["totals_distinct"]["reveal"]["reveal_only"]["shown_ge_50"] == 0
+    assert agg["totals"]["reveal"]["vs_reveal_dec6"]["reference_only"]["shown_ge_50"] == 2
+    assert agg["results"]["cross"]["reveal"]["restored_vs_playback"]["nontarget_share"] == 0.2
+    area = agg["results"]["cross"]["reveal_dec6"]["bystander"]["shown_visible_area"]["shown_ge_50"]
+    assert area["count"] == 1 and area["with_visible_core"] == 1
+    assert "Totals over distinct clip sets" in ev.markdown(
+        {"clips": 1, "frames_per_clip": 1, "frame_size": [ev.W, ev.H], **agg})

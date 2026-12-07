@@ -27,15 +27,21 @@ Algorithm (per frame):
   4. Padding + cubist polygon mosaic (``_cubist_anonymize``) on every cached
      box, except boxes overlapping ``keep_boxes`` (non-exclusive keep).
 
-Reveal (``mask_reveal``) never paints less than playback. The reveal masker
+Reveal (``mask_reveal``) starts from the playback render. The reveal masker
 keeps a second persistence cache merged at the view renderer's IoU — the
 cache the playback masker builds from the same detections — and paints all
-of it, the target's own box and padding included, so outside the target the
-reveal output IS the playback render, pixel for pixel. Only then is the
-target's TIGHT detection box copied back from the source frame, minus the
-padded box of every other face in the tracking cache. A bystander standing
-behind the target (and not detected there) is therefore covered by the
-target's padded mask exactly as in playback (thesis RQ2, review 2).
+of it, the target's own box and padding included. It also masks every other
+face its tracking cache holds (what the previous reveal render masked) where
+that left pixels raw. Only then is the target's TIGHT detection box copied
+back from the source frame, minus the padded box of every other tracked face.
+Given identical detections, a pixel the reveal leaves untouched outside the
+target's tight box is untouched in playback too, and every untouched pixel is
+untouched in the previous reveal render as well. A bystander standing behind
+the target (and not detected there) is covered by the target's padded mask
+exactly as in playback (thesis RQ2, review 2). Not covered: a non-target
+face IN FRONT of the target that overlaps the target's tight box and that no
+detector finds (a profile or rotated face) is shown inside that box, as in
+every earlier reveal render.
 
 With ``fail_closed=True`` (live capture), both detectors must be operational.
 A successful detection pass with no faces is different from an unavailable
@@ -376,28 +382,38 @@ class FaceMasker:
         pad_y = int((y2 - y1) * self.pad_ratio)
         return max(0, x1 - pad_x), max(0, y1 - pad_y), min(w, x2 + pad_x), min(h, y2 + pad_y)
 
+    def _mosaic(self, roi: np.ndarray, box: Box, tier: str, anonymize) -> np.ndarray | None:
+        """The cubist mosaic of ``roi`` (the padded rect of ``box``), seeded
+        by the box centre. None when the anonymiser failed in ``fail_closed``
+        mode (the caller must black out the frame); re-raises otherwise."""
+        x1, y1, x2, y2 = box
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        seed = (cx >> 5) * 7919 + (cy >> 5) * 31
+        try:
+            return anonymize(roi, seed=seed, privacy_tier=tier)
+        except Exception:  # noqa: BLE001 — partial output must not escape strict masking
+            if not self.fail_closed:
+                raise
+            log.exception("face anonymization failed; masking the full frame")
+            return None
+
     def _paint(self, out: np.ndarray, cached: CachedBox, anonymize) -> bool:
         """Paint one cached box (padded cubist mosaic) into ``out`` in place.
 
         Returns False when the anonymiser failed in ``fail_closed`` mode (the
         caller must black out the frame); re-raises otherwise."""
-        (x1, y1, x2, y2), _ttl, tier = cached
+        box, _ttl, tier = cached
         h, w = out.shape[:2]
-        x1p, y1p, x2p, y2p = self._pad_rect((x1, y1, x2, y2), w, h)
+        x1p, y1p, x2p, y2p = self._pad_rect(box, w, h)
         if x2p - x1p < 8 or y2p - y1p < 8:
             return True
         roi = out[y1p:y2p, x1p:x2p]
         if roi.size == 0:
             return True
-        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-        seed = (cx >> 5) * 7919 + (cy >> 5) * 31
-        try:
-            out[y1p:y2p, x1p:x2p] = anonymize(roi, seed=seed, privacy_tier=tier)
-        except Exception:  # noqa: BLE001 — partial output must not escape strict masking
-            if not self.fail_closed:
-                raise
-            log.exception("face anonymization failed; masking the full frame")
+        painted = self._mosaic(roi, box, tier, anonymize)
+        if painted is None:
             return False
+        out[y1p:y2p, x1p:x2p] = painted
         return True
 
     def _render(
@@ -442,7 +458,8 @@ class FaceMasker:
         keep_iou: float,
         anonymize,
     ) -> np.ndarray:
-        """Reveal render: the playback render, then the target's tight box.
+        """Reveal render: the playback render, plus every other tracked face,
+        then the target's tight box.
 
         1. Exemption (tracking cache, unchanged): a cached box is exempt only
            when it is the target's own — this frame's detection of it, or a
@@ -450,15 +467,25 @@ class FaceMasker:
            face detected on this frame overlaps it as much.
         2. Paint every box of the paint cache (``paint_merge_iou``; the
            tracking cache when it is None) with its padding — exempt target
-           boxes INCLUDED. With the view renderer's detection settings this is
-           exactly the playback render.
-        3. Copy back from ``frame`` only R = U tight(exempt) - U padded(every
+           boxes INCLUDED. Given the view renderer's detection settings and
+           identical detections, these pixels are the playback render.
+        3. Also paint every NON-exempt tracking box (what the previous reveal
+           render painted), but only on pixels step 2 left raw. The paint
+           cache merges at 0.4 and keeps the fresher box's geometry, so two
+           faces overlapping with IoU 0.4–0.7 leave part of one face raw in
+           playback; the tracking cache (0.7) keeps both boxes.
+        4. Copy back from ``frame`` only R = U tight(exempt) - U padded(every
            non-exempt tracking box). The target's padding (hair, ears, a
-           bystander's sliver beside or behind it) stays masked, and a face
-           overlapping the target keeps its whole padded mask.
+           bystander's sliver beside or behind it) stays masked, and a
+           DETECTED face overlapping the target keeps its whole padded mask.
 
-        Outside R the output equals the playback render, so a person who is
-        not a reveal target is never shown more than in normal playback.
+        Guarantee (given identical detections): outside R every pixel is
+        either the playback render's pixel or masked where playback left it
+        raw, and every pixel left untouched is also left untouched by the
+        previous reveal render. Inside R — the target's tight detection box —
+        the source is shown, so a non-target face IN FRONT of the target that
+        no detector found (a profile or rotated face) is shown there, as it
+        was by every earlier reveal render.
         """
         paint = self.paint_cache if self.paint_merge_iou is not None else boxes
         if not boxes and not paint:  # both empty together: same detections, same TTL
@@ -473,13 +500,34 @@ class FaceMasker:
                 if own and all(iou(b, f) < k for f in others):
                     exempt.add(idx)
         self._reveal_owned = [boxes[i][0] for i in exempt]
+        h, w = frame.shape[:2]
         out = frame.copy()
         for cached in paint:
             if not self._paint(out, cached, anonymize):
                 return np.zeros_like(frame)
+        if paint is not boxes:
+            # Step 3: pixels the paint cache covered keep the playback render.
+            covered = np.zeros((h, w), dtype=bool)
+            for (pb, _t, _r) in paint:
+                x1p, y1p, x2p, y2p = self._pad_rect(pb, w, h)
+                if x2p - x1p >= 8 and y2p - y1p >= 8:  # the painting floor of ``_paint``
+                    covered[y1p:y2p, x1p:x2p] = True
+            for idx, cached in enumerate(boxes):
+                if idx in exempt:
+                    continue
+                x1p, y1p, x2p, y2p = self._pad_rect(cached[0], w, h)
+                if x2p - x1p < 8 or y2p - y1p < 8:
+                    continue
+                raw = ~covered[y1p:y2p, x1p:x2p]
+                if not raw.any():
+                    continue
+                patch = self._mosaic(frame[y1p:y2p, x1p:x2p].copy(), cached[0], cached[2], anonymize)
+                if patch is None:
+                    return np.zeros_like(frame)
+                np.copyto(out[y1p:y2p, x1p:x2p], patch, where=raw[:, :, None])
+                covered[y1p:y2p, x1p:x2p] = True
         if not exempt:
             return out
-        h, w = frame.shape[:2]
         masked_rects = [self._pad_rect(boxes[i][0], w, h) for i in range(len(boxes)) if i not in exempt]
         for i in sorted(exempt):
             x1, y1, x2, y2 = boxes[i][0]

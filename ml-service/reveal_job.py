@@ -1093,12 +1093,14 @@ class RevealProcessor:
         Uses the shared FaceMasker (Haar every frame + InsightFace every Nth
         + persistence cache) with the on-demand view renderer's detection
         settings, and paints a second cache merged at the view renderer's IoU
-        (``paint_merge_iou``): outside the target's own tight box the output
-        is the playback render, pixel for pixel, so a non-target person is
-        never shown more than in normal playback (thesis RQ2). The target's
-        padding stays masked. The tracking cache (merge IoU 0.7) only decides
-        the exemption, so a bystander's persisted box is not swallowed by the
-        target box when the two overlap.
+        (``paint_merge_iou``) plus every other tracked face. Given identical
+        detections, outside the target's own tight box nothing is left
+        untouched that playback masks (thesis RQ2); inside it, an undetected
+        non-target face in front of the target is shown (see
+        ``FaceMasker._render_reveal``). The target's padding stays masked.
+        The tracking cache (merge IoU 0.7) decides the exemption, so a
+        bystander's persisted box is not swallowed by the target box when the
+        two overlap.
 
         ``identify=False`` (a frame captured in privacy mode, ADR 0012): the
         masker places its boxes with the detector alone, so not even the

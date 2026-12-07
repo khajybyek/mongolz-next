@@ -1,9 +1,13 @@
-"""Reveal output never shows a non-target more than playback (thesis RQ2).
+"""Reveal output vs playback and vs the previous reveal (thesis RQ2).
 
 The reveal masker paints what playback paints (a second persistence cache
-merged at the view renderer's IoU, the target's own box and padding included)
-and then copies back only the target's TIGHT box minus the padded box of every
-other tracked face. These tests pin that rule, its fail-closed behaviour, and
+merged at the view renderer's IoU, the target's own box and padding included),
+also masks every other tracked face where that left pixels raw, and then
+copies back only the target's TIGHT box minus the padded box of every other
+tracked face. Given identical detections, no pixel outside that box is left
+untouched that playback masks, and no pixel anywhere is left untouched that the
+previous reveal render masked. These tests pin that rule, its documented limit
+(an undetected face in front of the target), its fail-closed behaviour, and
 that the playback / live masking path (``FaceMasker.mask`` and the
 non-exclusive ``_render``) is byte-identical to the implementation it replaced.
 """
@@ -244,25 +248,49 @@ def _restore_region(masker, boxes, exempt_boxes):
     return R
 
 
+def _tracked_padded(masker, boxes, exempt_boxes):
+    M = np.zeros((H, W), bool)
+    for b, _t, _r in boxes:
+        if b not in exempt_boxes:
+            x1, y1, x2, y2 = _pad(b, ratio=masker.pad_ratio)
+            if x2 > x1 and y2 > y1:
+                M[y1:y2, x1:x2] = True
+    return M
+
+
+def _assert_playback_superset(out, pb, src, R, tracked):
+    """Outside R: where playback painted, the reveal pixel IS the playback
+    pixel; where they differ, playback left the pixel raw and a non-exempt
+    tracked face's padded box covers it. Inside R: the source."""
+    painted_pb = np.any(pb != src, axis=2)
+    differs = np.any(out != pb, axis=2) & ~R
+    assert not (differs & painted_pb).any()
+    assert not (differs & ~tracked).any()
+    assert not (np.all(out == src, axis=2) & ~R & painted_pb).any()
+    assert np.array_equal(out[R], src[R])
+
+
 @pytest.mark.parametrize("seed", range(8))
-def test_reveal_equals_playback_outside_the_restored_target_box(monkeypatch, seed):
-    """Pixel-exact superset: with the same detections, every pixel outside
-    R = tight(exempt) - padded(other tracked faces) equals the playback render."""
+def test_reveal_is_playback_plus_tracked_faces_outside_the_restored_target_box(monkeypatch, seed):
+    """Given identical detections: outside R = tight(exempt) - padded(other
+    tracked faces) the reveal is the playback render, except that it also
+    masks raw pixels inside other tracked faces' padded boxes."""
     script = _random_script(seed + 200, n_frames=30)
     reveal = _reveal_masker(monkeypatch, script)
     playback = _playback_masker(monkeypatch, script)
-    restored_any = False
+    restored_any = extra_any = False
     for i in range(len(script)):
         src = _frame(seed * 1000 + i)
         matched = ([script[i][0]] if script[i] else []) if i % 5 == 0 else None
         out = reveal.mask_reveal(src, matched)
         pb = playback.mask(src)
         R = _restore_region(reveal, reveal.cache, reveal._reveal_owned)
-        assert np.array_equal(out[~R], pb[~R]), (seed, i)
-        assert np.array_equal(out[R], src[R]), (seed, i)
+        _assert_playback_superset(out, pb, src, R, _tracked_padded(reveal, reveal.cache, reveal._reveal_owned))
         assert reveal.paint_cache == playback.cache
         restored_any |= bool(R.any())
+        extra_any |= bool((np.any(out != pb, axis=2) & ~R).any())
     assert restored_any or seed % 2  # most seeds exercise a real exemption
+    assert extra_any  # and the extra tracked-face paint (step 3)
 
 
 def test_crossing_overlap_from_the_diagnosis(monkeypatch):
@@ -323,12 +351,24 @@ def test_tracking_cache_paints_when_no_paint_cache(monkeypatch):
     assert not _untouched(out, src, (x1p, y1p, TARGET[0], y2p)).all()
 
 
-def test_no_exemption_is_the_playback_render(monkeypatch):
+def test_no_exemption_is_the_playback_render_plus_tracked_faces(monkeypatch):
     script = _random_script(9)
     reveal = _reveal_masker(monkeypatch, script)
     playback = _playback_masker(monkeypatch, script)
+    none = np.zeros((H, W), bool)
     for i in range(len(script)):
         src = _frame(i)
+        out, pb = reveal.mask_reveal(src, []), playback.mask(src)
+        _assert_playback_superset(out, pb, src, none, _tracked_padded(reveal, reveal.cache, []))
+
+
+def test_single_face_reveal_without_exemption_equals_playback(monkeypatch):
+    """One face, no exemption: tracking and paint caches agree, so the reveal
+    is the playback render byte for byte (no second paint)."""
+    src = _frame()
+    reveal = _reveal_masker(monkeypatch, [[TARGET]] * 3)
+    playback = _playback_masker(monkeypatch, [[TARGET]] * 3)
+    for _ in range(3):
         assert np.array_equal(reveal.mask_reveal(src, []), playback.mask(src))
 
 
@@ -383,3 +423,93 @@ def test_reveal_processor_masker_uses_the_view_renderer_settings():
         assert getattr(m, attr) == getattr(view, attr), attr
     assert m.paint_merge_iou == view.merge_iou == DEFAULT_MERGE_IOU
     assert m.merge_iou == 0.7  # tracking cache: a bystander is not swallowed by the target box
+
+
+# ── never more than the previous reveal (review 2, code finding) ───────────
+def _paint_255(monkeypatch):
+    """A deterministic anonymiser: painted pixels are 255, source frames never
+    contain 255, so 'untouched' is exact (no cubist cell can coincide)."""
+    monkeypatch.setattr(recording_pipeline, "_cubist_anonymize",
+                        lambda roi, seed=0, privacy_tier="standard": np.full_like(roi, 255))
+
+
+def _frame_below_255(seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 255, (H, W, 3), dtype=np.uint8)  # 0..254
+
+
+def _untouched_px(out, src) -> np.ndarray:
+    return np.all(out == src, axis=2)
+
+
+@pytest.mark.parametrize("case", ["no_target", "fresh_target_persisted_bystander"])
+def test_two_faces_merged_by_the_paint_cache_stay_masked(monkeypatch, case):
+    """Two faces whose boxes overlap with IoU between the paint cache's 0.4 and
+    the tracking cache's 0.7: the paint cache keeps only the fresher box, so
+    playback leaves part of the other face raw. The previous reveal painted
+    every non-exempt tracking box; the reveal must still do so."""
+    src = _frame(1, 360, 640)
+    if case == "no_target":
+        a, b = (200, 100, 300, 200), (240, 100, 340, 200)
+        script, matched, probe = [[a, b]], [[]], b
+    else:  # the target is fresh on frame 2; the bystander persisted from frame 1
+        a, b = (200, 100, 300, 200), (241, 100, 341, 200)
+        script, matched, probe = [[b], [a]], [[], [a]], (300, 100, 341, 200)
+    assert 0.4 < iou(a, b) < 0.7
+
+    def masker(cls, **kw):
+        m = cls(None, fail_closed=True, **kw)
+        monkeypatch.setattr(m, "_detect_haar", lambda f: [(x, "standard") for x in script[m.frame_idx - 1]])
+        monkeypatch.setattr(m, "_detect_insight", lambda f: [])
+        return m
+
+    new = masker(FaceMasker, merge_iou=0.7, paint_merge_iou=DEFAULT_MERGE_IOU)
+    old = masker(_ReferenceMasker, merge_iou=0.7)
+    pb = masker(FaceMasker)
+    for keep in matched:
+        o_new, o_old, o_pb = new.mask_reveal(src, keep), old.mask_reveal(src, keep), pb.mask(src)
+    x1, y1, x2, y2 = probe
+    region = (slice(y1, y2), slice(x1, x2))
+    assert _untouched_px(o_old, src)[region].mean() == 0.0
+    assert _untouched_px(o_pb, src)[region].mean() > 0.0  # playback itself leaves a strip raw here
+    assert _untouched_px(o_new, src)[region].mean() == 0.0
+    # The target's tight box is restored exactly as before (minus the padded bystander).
+    assert np.array_equal(_untouched_px(o_new, src) & ~_untouched_px(o_pb, src),
+                          _untouched_px(o_new, src) & ~_untouched_px(o_pb, src) & _untouched_px(o_old, src))
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_untouched_pixels_are_a_subset_of_the_previous_reveal_and_of_playback(monkeypatch, seed):
+    """Randomised scripts: every pixel the reveal leaves untouched is also
+    untouched by the previous reveal render (same tracking cache), and outside
+    the restored target region R it is also untouched by playback."""
+    _paint_255(monkeypatch)
+    script = _random_script(seed + 300, n_frames=30)
+    new = _reveal_masker(monkeypatch, script)
+    old = _scripted(monkeypatch, script, cls=_ReferenceMasker, merge_iou=0.7)
+    pb = _playback_masker(monkeypatch, script)
+    for i in range(len(script)):
+        src = _frame_below_255(seed * 1000 + i)
+        matched = ([script[i][0]] if script[i] else []) if i % 5 == 0 else None
+        o_new, o_old, o_pb = new.mask_reveal(src, matched), old.mask_reveal(src, matched), pb.mask(src)
+        assert new._reveal_owned == old._reveal_owned
+        un_new, un_old, un_pb = _untouched_px(o_new, src), _untouched_px(o_old, src), _untouched_px(o_pb, src)
+        R = _restore_region(new, new.cache, new._reveal_owned)
+        assert not (un_new & ~un_old).any(), (seed, i)
+        assert not (un_new & ~R & ~un_pb).any(), (seed, i)
+
+
+def test_documented_limit_undetected_face_in_front_of_the_target_is_shown(monkeypatch):
+    """KNOWN LIMIT (review 2, method finding): a non-target face drawn IN FRONT
+    of the target, overlapping the target's tight box and found by no
+    detector, is shown inside that box — playback masks it with the target's
+    padded mask. Pinned so the guarantee in the docstrings stays honest; the
+    previous reveal render showed it as well."""
+    src = _frame()
+    occluder_inside_tight = (TARGET[2] - 40, TARGET[1], TARGET[2], TARGET[3])  # 40 px of the occluder
+    reveal = _reveal_masker(monkeypatch, [[TARGET]])  # the occluder is not detected
+    old = _scripted(monkeypatch, [[TARGET]], cls=_ReferenceMasker, merge_iou=0.7)
+    playback = _playback_masker(monkeypatch, [[TARGET]])
+    out, o_old, pb = reveal.mask_reveal(src, [TARGET]), old.mask_reveal(src, [TARGET]), playback.mask(src)
+    assert _untouched(pb, src, occluder_inside_tight).mean() < 0.1
+    assert _untouched(out, src, occluder_inside_tight).all()
+    assert _untouched(o_old, src, occluder_inside_tight).all()
