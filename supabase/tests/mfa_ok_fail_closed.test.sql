@@ -350,6 +350,17 @@ begin
      or pg_temp.mfa_ok_as(null, jsonb_build_object('sub',totp_admin,'session_id',s_unbound,'amr','[{"method":"otp"}]'::jsonb)::text) is not false then
     raise exception 'internal callers lost a previous refusal';
   end if;
+  -- The internal halves of branches (d), (e) and (g): "cannot determine"
+  -- still allows a caller outside the authenticated role.
+  if pg_temp.mfa_ok_as(null, jsonb_build_object('sub','not-a-uuid','amr','[{"method":"otp"}]'::jsonb)::text) is not true then
+    raise exception 'internal caller: non-uuid sub no longer allowed';
+  end if;
+  if pg_temp.mfa_ok_as(null, jsonb_build_object('sub',current_setting('mongolz_test.ghost'),'amr','[{"method":"otp"}]'::jsonb)::text) is not true then
+    raise exception 'internal caller: sub without profile no longer allowed';
+  end if;
+  if pg_temp.mfa_ok_as(null, jsonb_build_object('sub',totp_admin,'session_id','not-a-uuid','amr','[{"method":"otp"}]'::jsonb)::text) is not true then
+    raise exception 'internal caller: non-uuid session_id no longer allowed';
+  end if;
 end;
 $$;
 
@@ -471,6 +482,10 @@ begin
   end if;
   if public.mfa_session_bound(s_unbound::uuid) is not false then
     raise exception 'missing mfa_session_binding column: mfa_session_bound reports an unbound session as bound';
+  end if;
+  -- An internal caller keeps the previous "allow" when the switch is unreadable.
+  if pg_temp.mfa_ok_as(null, jsonb_build_object('sub',totp_admin,'session_id',s_unbound,'amr','[{"method":"otp"}]'::jsonb)::text) is not true then
+    raise exception 'missing mfa_session_binding column: internal caller no longer allowed (previous behaviour)';
   end if;
   update private.security_settings set mfa_required = false where id;
   if pg_temp.mfa_ok_as('authenticated', pg_temp.claims(totp_admin, s_unbound, '[{"method":"otp"}]')) is not true

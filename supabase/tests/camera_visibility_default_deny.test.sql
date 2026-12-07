@@ -164,6 +164,30 @@ begin
   if (select prosecdef from pg_proc where oid = 'public.user_can_see_camera(uuid)'::regprocedure) then
     raise exception 'public.user_can_see_camera became SECURITY DEFINER';
   end if;
+
+  -- The two camera-scoped read policies are TO authenticated: their quals
+  -- call private.* functions anon may not execute, and on the Supabase image
+  -- such a refused call by anon crashes the backend (supautils), so an
+  -- anonymous GET /rest/v1/recordings must never evaluate them.
+  if (select count(*) from pg_policies
+       where schemaname = 'public'
+         and (tablename, policyname) in (('recordings','recordings: operator read (permission aware)'),
+                                         ('masking_schedules','masking_schedules: operator read'))) <> 2 then
+    raise exception 'a camera-scoped read policy is missing';
+  end if;
+  if exists (select 1 from pg_policies
+              where schemaname = 'public'
+                and (tablename, policyname) in (('recordings','recordings: operator read (permission aware)'),
+                                                ('masking_schedules','masking_schedules: operator read'))
+                and roles <> '{authenticated}'::name[]) then
+    raise exception 'camera-scoped read policy is not TO authenticated';
+  end if;
+  if has_table_privilege('anon','public.recordings','select') and exists (
+       select 1 from pg_policies where schemaname = 'public' and tablename = 'recordings'
+          and permissive = 'PERMISSIVE' and cmd in ('SELECT','ALL') and roles && '{public,anon}'::name[]
+          and coalesce(qual, '') ~ 'private\.') then
+    raise exception 'anon can reach a recordings policy that calls private.*';
+  end if;
 end;
 $$;
 
