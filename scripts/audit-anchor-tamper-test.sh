@@ -6,36 +6,64 @@
 #   bash scripts/audit-anchor-tamper-test.sh
 #
 # 1. Copies supabase/ (config, migrations, seed) to a scratch directory with
-#    its own project_id and db ports, starts that database (every migration
-#    applied) and loads the test helpers (scripts/audit-anchor/setup.sql).
-#    The shared supabase_db_mongolz-next volume is never touched.
-# 2. Writes 50 audit rows the way the app does (service_role INSERT, hash
-#    trigger; one rolled-back insert leaves an id gap after row 25). After
-#    row 40 it anchors the head exactly like the daily workflow —
-#    audit_chain_head() as service_role, jq -cS, openssl ts -query, the
-#    workflow's openssl ts -verify, the issue-comment format — except that
+#    its own project_id and db ports and starts that database with the
+#    migrations BEFORE the one that adds audit_log.hash_version
+#    (20261207120000). It writes 12 audit rows the way the app did then
+#    (service_role INSERT, the version 1 hash trigger; one rolled-back insert
+#    leaves an id gap after legacy row 6), applies the remaining migrations —
+#    the upgrade production went through, so those rows are genuine
+#    hash_version 1 history — and loads the test helpers
+#    (scripts/audit-anchor/setup.sql). ANCHOR_TEST_LEGACY_ROWS=0 skips the
+#    history (a chain that is version 2 from its first row). The shared
+#    supabase_db_mongolz-next volume is never touched.
+# 2. Writes 50 audit rows the way the app does now (service_role INSERT, hash
+#    trigger, hash_version 2; one rolled-back insert leaves an id gap after
+#    row 25). After row 40 it anchors the head exactly like the daily
+#    workflow — audit_chain_head() as service_role, jq -cS, openssl ts -query,
+#    the workflow's openssl ts -verify, the issue-comment format — except that
 #    the RFC 3161 token comes from a local self-signed test TSA
 #    (openssl ts -reply, timeStamping EKU) instead of FreeTSA.
 # 3. Runs every attack case as a database administrator — supabase_admin
 #    (superuser) and postgres (table owner, not a superuser: the role of the
 #    dashboard SQL editor) — restoring the pristine rows before each case, and
 #    records what each detector sees:
-#      verify   public.verify_audit_chain()
+#      verify   public.verify_audit_chain(): hash_version 2 rows must chain to
+#               the row before them by id; hash_version 1 rows may also chain
+#               to any existing row, or genesis, through their recorded
+#               prev_hash
 #      runbook  anchored {id, row_hash, created_at} = the row now at that id
 #      token    the TSA token over the published anchor JSON, and over the
 #               row now at the anchored id (scripts/verify-audit-anchor.sh),
 #               plus genTime against the time the anchor was posted
-#      linear   a stricter rule that is NOT in the repo: every prev_hash is
-#               the row_hash of the previous row by id
+#      linear   the version 2 chaining rule applied to EVERY row (NOT in the
+#               repo for hash_version 1 rows)
+#      version order  a rule that is NOT in the repo: no hash_version 1 row
+#               above a hash_version 2 row by id
 #      created_at order  another rule that is NOT in the repo: created_at
 #               never goes backwards by id (the trigger keeps a
 #               caller-supplied created_at)
 #    It also checks what the service-role key alone can do (append, also
-#    with an old created_at: yes; UPDATE/DELETE: refused by the immutability
-#    trigger).
+#    with an old created_at: yes; stamp a row hash_version 1 or supply its
+#    hashes: the trigger overrides both; UPDATE/DELETE: refused by the
+#    immutability trigger).
 # 4. Compares each observation with its expected outcome, prints a table and
 #    writes a JSON report. Exit 0 only when every case matches.
 # 5. Stops the database and deletes its volume (ANCHOR_TEST_KEEP=1 keeps it).
+#
+# Expected outcomes follow from the verifier, not from a previous run:
+#   * a forged, moved or edited row is reported when the row AFTER it by id is
+#     hash_version 2 (that row no longer chains to its predecessor), or when
+#     its own stamp is 2 and it does not chain to the row before it;
+#   * where the row after it is hash_version 1 — anywhere inside the version 1
+#     history, or below the first row when the chain starts with version 1 —
+#     the recorded-link fallback accepts it, whatever version the forged row is
+#     stamped with (cases v_b, v_c, vi_b, viii_c);
+#   * hash_version 1 covers neither id, ip nor subject_id (case ix_a);
+#   * relabelling version 2 rows as version 1 and re-hashing them satisfies
+#     the verifier but changes every row_hash, the anchored one included
+#     (case viii_d) — the same outcome as re-hashing in version 2 (case ii);
+#   * anything after the newest anchor can be rewritten or appended, with
+#     either stamp, until the next anchor (cases iii, iv_a, iv_c, viii_b).
 #
 # Never connects to anything but the local container. As anon, authenticated
 # or service_role it only INSERTs into audit_log and calls functions granted
@@ -46,17 +74,15 @@
 #   ANCHOR_TEST_PROJECT_ID   default mongolz-anchor-test (never mongolz-next)
 #   ANCHOR_TEST_DB_PORT      default 55822; ANCHOR_TEST_SHADOW_PORT default 55820
 #   ANCHOR_TEST_ATTACKERS    default "supabase_admin postgres"
+#   ANCHOR_TEST_LEGACY_ROWS  hash_version 1 rows written before the hash v2
+#                            migration: default 12; 0 = none (then the cases
+#                            that need version 1 history are skipped)
 #   ANCHOR_TEST_RECOMPUTE    attacker recompute strategies for case ii, default
-#                            "replay oracle sql_v1"; the first one serves the
+#                            "replay oracle sql_v2"; the first one serves the
 #                            other recompute cases. replay re-inserts rows
-#                            through the live hash trigger and oracle uses the
-#                            hash verify_audit_chain() expects, so neither
-#                            depends on the row-hash encoding; sql_v1 is the
-#                            v1 formula, a cross-check only, and is dropped
-#                            from the default once audit_log has hash_version.
-#                            If verify_audit_chain() ever enforces the linear
-#                            rule, cases v and vi flip to detected: update
-#                            their expectations.
+#                            through the live hash trigger, oracle uses the
+#                            hash verify_audit_chain() expects, sql_v2 calls
+#                            private.audit_row_hash_v2() directly.
 #   ANCHOR_TEST_WORKDIR      default a new mktemp directory (anchors, logs, report)
 #   ANCHOR_TEST_REPORT       default $ANCHOR_TEST_WORKDIR/anchor_tamper.json
 #   ANCHOR_TEST_KEEP=1       leave the database running afterwards
@@ -71,7 +97,8 @@ PROJECT_ID="${ANCHOR_TEST_PROJECT_ID:-mongolz-anchor-test}"
 DB_PORT="${ANCHOR_TEST_DB_PORT:-55822}"
 SHADOW_PORT="${ANCHOR_TEST_SHADOW_PORT:-55820}"
 ATTACKERS="${ANCHOR_TEST_ATTACKERS:-supabase_admin postgres}"
-RECOMPUTE="${ANCHOR_TEST_RECOMPUTE:-replay oracle sql_v1}"
+RECOMPUTE="${ANCHOR_TEST_RECOMPUTE:-replay oracle sql_v2}"
+LEGACY_ROWS="${ANCHOR_TEST_LEGACY_ROWS:-12}"
 WORK="${ANCHOR_TEST_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/audit-anchor-test.XXXXXX")}"
 REPORT="${ANCHOR_TEST_REPORT:-$WORK/anchor_tamper.json}"
 export OPENSSL="${OPENSSL:-openssl}"
@@ -86,6 +113,8 @@ load_avg() { uptime | sed 's/.*load averages*: *//' | tr -d ','; }
 [[ "$PROJECT_ID" != "mongolz-next" ]] || die "refusing the shared project id mongolz-next"
 [[ "$PROJECT_ID" =~ ^[A-Za-z0-9_-]+$ ]] || die "bad ANCHOR_TEST_PROJECT_ID"
 [[ "$DB_PORT" =~ ^[0-9]+$ && "$SHADOW_PORT" =~ ^[0-9]+$ ]] || die "bad port"
+[[ "$LEGACY_ROWS" =~ ^[0-9]+$ ]] && (( LEGACY_ROWS == 0 || (LEGACY_ROWS >= 8 && LEGACY_ROWS <= 200) )) \
+  || die "ANCHOR_TEST_LEGACY_ROWS must be 0 or 8..200"
 command -v docker >/dev/null || die "docker not found"
 command -v jq >/dev/null || die "jq not found"
 ossl_version=$("$OPENSSL" version 2>/dev/null || true)
@@ -104,7 +133,20 @@ T0=$(now); LOAD_START=$(load_avg)
 echo "audit-anchor-test: work dir $WORK (load $LOAD_START)"
 
 # ── 1. scratch database ─────────────────────────────────────────────────────
-cp -R "$ROOT/supabase/migrations" "$SB/supabase/migrations"
+# The migration that introduces hash_version splits the run: the version 1
+# history is written before it, as in production.
+SPLIT=$(cd "$ROOT/supabase/migrations" && grep -lE 'add column( if not exists)? hash_version' -- *.sql | sort | head -n 1 || true)
+[[ -n "$SPLIT" ]] || die "no migration adds audit_log.hash_version; this test needs 20261207120000 or later"
+rm -rf "$SB/supabase/migrations"   # a reused work dir must not keep the held-back migrations
+mkdir -p "$SB/supabase/migrations"
+copy_migrations() {  # before | all
+  local f
+  for f in "$ROOT"/supabase/migrations/*; do
+    if [[ "$1" == before && ! "$(basename "$f")" < "$SPLIT" ]]; then continue; fi
+    cp -R "$f" "$SB/supabase/migrations/"
+  done
+}
+if (( LEGACY_ROWS > 0 )); then copy_migrations before; else copy_migrations all; fi
 [[ -f "$ROOT/supabase/seed.sql" ]] && cp "$ROOT/supabase/seed.sql" "$SB/supabase/seed.sql"
 sed -e "s/^project_id = .*/project_id = \"$PROJECT_ID\"/" \
     -e "/^\[db\]/,/^\[/ s/^port = .*/port = $DB_PORT/" \
@@ -129,16 +171,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "audit-anchor-test: starting $DB_CONTAINER on port $DB_PORT (all migrations)"
-T_DB=$(now)
-"${SUPABASE[@]}" db start --workdir "$SB" >>"$LOG" 2>&1 || { tail -40 "$LOG" >&2; die "supabase db start failed"; }
-for _ in $(seq 1 60); do
-  docker exec "$DB_CONTAINER" pg_isready -U postgres -q >/dev/null 2>&1 && break
-  sleep 1
-done
-"${SUPABASE[@]}" migration up --local --workdir "$SB" >>"$LOG" 2>&1 || { tail -40 "$LOG" >&2; die "migration up failed"; }
-DB_START_S=$(since "$T_DB")
-
 # psql inside the container over 127.0.0.1 (trust for local connections).
 psql_as() {
   local role="$1"; shift
@@ -146,17 +178,64 @@ psql_as() {
     psql -w -h 127.0.0.1 -U "$role" -d postgres -X -q -At -v ON_ERROR_STOP=1 "$@"
 }
 
+if (( LEGACY_ROWS > 0 )); then
+  echo "audit-anchor-test: starting $DB_CONTAINER on port $DB_PORT (migrations before $SPLIT)"
+else
+  echo "audit-anchor-test: starting $DB_CONTAINER on port $DB_PORT (all migrations, no version 1 history)"
+fi
+T_DB=$(now)
+"${SUPABASE[@]}" db start --workdir "$SB" >>"$LOG" 2>&1 || { tail -40 "$LOG" >&2; die "supabase db start failed"; }
+for _ in $(seq 1 60); do
+  docker exec "$DB_CONTAINER" pg_isready -U postgres -q >/dev/null 2>&1 && break
+  sleep 1
+done
+"${SUPABASE[@]}" migration up --local --workdir "$SB" >>"$LOG" 2>&1 || { tail -40 "$LOG" >&2; die "migration up failed"; }
+
+# Version 1 history: rows written by the trigger of 20260923100000, before
+# audit_log has a hash_version column; then the upgrade.
+LBASE=$(psql_as postgres <<<"select coalesce(max(id), 0) from public.audit_log")
+LHALF=$((LEGACY_ROWS / 2))
+if (( LEGACY_ROWS > 0 )); then
+  legacy_pre=$(psql_as postgres <<'SQL'
+select json_build_object(
+  'has_hash_version', exists (select 1 from information_schema.columns
+                               where table_schema = 'public' and table_name = 'audit_log'
+                                 and column_name = 'hash_version'),
+  'service_role_can_insert', has_table_privilege('service_role', 'public.audit_log', 'insert'))
+SQL
+)
+  jq -e '(.has_hash_version | not) and .service_role_can_insert' <<<"$legacy_pre" >/dev/null \
+    || die "cannot write version 1 history before $SPLIT: $legacy_pre"
+  psql_as postgres -v from=101 -v to=$((100 + LHALF)) < "$HELPERS/seed.sql" >>"$LOG"
+  psql_as postgres >>"$LOG" <<'SQL'
+-- a rolled-back write burns one id, as in production
+set role service_role;
+begin;
+insert into public.audit_log (action, detail) values ('LOGIN', '{"rolled_back":true}');
+rollback;
+SQL
+  psql_as postgres -v from=$((101 + LHALF)) -v to=$((100 + LEGACY_ROWS)) < "$HELPERS/seed.sql" >>"$LOG"
+  echo "audit-anchor-test: $LEGACY_ROWS version 1 rows written; applying $SPLIT and later"
+  copy_migrations all
+  "${SUPABASE[@]}" migration up --local --workdir "$SB" >>"$LOG" 2>&1 || { tail -40 "$LOG" >&2; die "migration up (hash v2) failed"; }
+fi
+DB_START_S=$(since "$T_DB")
+
 psql_as postgres < "$HELPERS/setup.sql" >>"$LOG"
-pre=$(psql_as postgres <<'SQL'
+pre=$(psql_as postgres -v lbase="$LBASE" <<'SQL'
 select json_build_object(
   'verify_audit_chain', to_regprocedure('public.verify_audit_chain()') is not null,
   'audit_chain_head', to_regprocedure('public.audit_chain_head()') is not null,
   'service_role_can_insert', has_table_privilege('service_role', 'public.audit_log', 'insert'),
   'service_role_can_call_head', has_function_privilege('service_role', 'public.audit_chain_head()', 'execute'),
-  'existing_rows', (select count(*) from public.audit_log),
+  'existing_rows', (select count(*) from public.audit_log where id <= :lbase),
   'has_hash_version', exists (select 1 from information_schema.columns
                                where table_schema = 'public' and table_name = 'audit_log'
                                  and column_name = 'hash_version'),
+  'has_audit_row_hash_v2', to_regproc('private.audit_row_hash_v2') is not null,
+  'legacy_rows', (select count(*) from public.audit_log where id > :lbase),
+  'legacy_rows_version_1', (select count(*) from public.audit_log where id > :lbase and hash_version = 1),
+  'legacy_chain_broken', (select count(*) from public.verify_audit_chain()),
   'audit_log_grants', (select json_object_agg(g.grantee, g.privs) from (
       select grantee, string_agg(privilege_type, ',' order by privilege_type) as privs
         from information_schema.role_table_grants
@@ -165,14 +244,10 @@ select json_build_object(
   'server_version', current_setting('server_version'))
 SQL
 )
-jq -e '.verify_audit_chain and .audit_chain_head and .service_role_can_insert and .service_role_can_call_head' \
+jq -e --argjson n "$LEGACY_ROWS" '.verify_audit_chain and .audit_chain_head and .service_role_can_insert
+        and .service_role_can_call_head and .has_hash_version and .has_audit_row_hash_v2
+        and .legacy_rows == $n and .legacy_rows_version_1 == $n and .legacy_chain_broken == 0' \
   <<<"$pre" >/dev/null || die "preconditions failed: $pre"
-# sql_v1 hard-codes the v1 encoding; once rows carry hash_version it is not a
-# valid recompute any more, so the default drops it (replay and oracle follow
-# whatever encoding the trigger and the verifier use).
-if [[ -z "${ANCHOR_TEST_RECOMPUTE:-}" ]] && jq -e '.has_hash_version' <<<"$pre" >/dev/null; then
-  RECOMPUTE="replay oracle"
-fi
 
 # ── local test TSA (self-signed, timeStamping EKU) ─────────────────────────
 "$OPENSSL" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
@@ -252,9 +327,11 @@ SQL
 psql_as postgres -v from=26 -v to=40 < "$HELPERS/seed.sql" >>"$LOG"
 take_anchor A1
 psql_as postgres -v from=41 -v to=50 < "$HELPERS/seed.sql" >>"$LOG"
-psql_as postgres -v base="$BASE" >>"$LOG" <<'SQL'
+psql_as postgres -v base="$BASE" -v lbase="$LBASE" >>"$LOG" <<'SQL'
 insert into anchor_test.seed_ids (ord, id)
   select row_number() over (order by a.id), a.id from public.audit_log a where a.id > :base;
+insert into anchor_test.legacy_ids (ord, id)
+  select row_number() over (order by a.id), a.id from public.audit_log a where a.id > :lbase and a.id <= :base;
 call anchor_test.snapshot();
 SQL
 SEED_S=$(since "$T_SEED")
@@ -265,8 +342,26 @@ R40=$(rid 40); R41=$(rid 41); R45=$(rid 45); R46=$(rid 46); R50=$(rid 50)
 GAP=$((R25 + 1))
 [[ "$R26" -eq $((R25 + 2)) ]] || die "expected an id gap after seed row 25 (r25=$R25 r26=$R26)"
 [[ "$(jq -r .id "$ANCHORS/A1/anchor.json")" == "$R40" ]] || die "A1 must anchor seed row 40"
+[[ "$(psql_as postgres -v base="$BASE" <<<"select count(*) filter (where hash_version = 2) || '/' || count(*) from public.audit_log where id > :base")" == "50/50" ]] \
+  || die "the 50 seeded rows must all be hash_version 2"
+# Version 1 history: row 3 is rewritten in case vi_b, row 5 edited in ix_a, the
+# id gap follows row LHALF. Without history every l* variable is 0 (unused).
+lid() { psql_as postgres -v o="$1" <<<"select id from anchor_test.legacy_ids where ord = :o"; }
+L3=0; L4=0; L5=0; LH=0; LGAP=0; LH1=0; LLAST=0
+if (( LEGACY_ROWS > 0 )); then
+  L3=$(lid 3); L4=$(lid 4); L5=$(lid 5); LH=$(lid "$LHALF"); LH1=$(lid $((LHALF + 1))); LLAST=$(lid "$LEGACY_ROWS")
+  LGAP=$((LH + 1))
+  [[ "$LH1" -eq $((LH + 2)) ]] || die "expected an id gap after legacy row $LHALF (l=$LH next=$LH1)"
+  [[ "$LLAST" -lt "$R1" ]] || die "the version 1 history must precede the seeded rows"
+fi
+FIRST=$(psql_as postgres <<<"select id || ' ' || hash_version from public.audit_log order by id limit 1")
+FIRST_ID=${FIRST% *}; FIRST_VER=${FIRST#* }
+BELOW=$((FIRST_ID - 1))   # a free id below the first row
+NEXT=$((R50 + 1))         # the id a forged append takes
+V1_AFTER_LGAP=$(psql_as postgres -v g="$LGAP" <<<"select coalesce(json_agg(id order by id), '[]'::json) from public.audit_log where hash_version = 1 and id > :g")
 VARS=(-v "r1=$R1" -v "r9=$R9" -v "r10=$R10" -v "r11=$R11" -v "r25=$R25" -v "gap=$GAP" -v "r26=$R26"
-      -v "r40=$R40" -v "r41=$R41" -v "r45=$R45" -v "r46=$R46" -v "r50=$R50")
+      -v "r40=$R40" -v "r41=$R41" -v "r45=$R45" -v "r46=$R46" -v "r50=$R50" -v "next=$NEXT" -v "below=$BELOW"
+      -v "l3=$L3" -v "l4=$L4" -v "l5=$L5" -v "lh=$LH" -v "lgap=$LGAP" -v "lh1=$LH1")
 A1_CLAIMED=$(cat "$ANCHORS/A1/claimed_time")
 
 restore() { psql_as postgres <<<"call anchor_test.restore();" >>"$LOG"; }
@@ -291,15 +386,24 @@ observe() {
         gen_time: $v.token.gen_time, claimed_time: $v.claimed_time}}' <<<"$anchors")
   done
   jq -c --argjson anchors "$anchors" '
-    {rows, max_id, verify_broken, linear_violations, created_at_regressions, head, anchors: $anchors}
+    {rows, max_id, hash_versions, tampered, verify_broken, linear_violations, version_order_violations,
+     created_at_regressions, head, anchors: $anchors}
     | .verify = (if (.verify_broken | length) > 0 then "flags" else "clean" end)
     | .linear = (if (.linear_violations | length) > 0 then "flags" else "clean" end)
+    | .version_order = (if (.version_order_violations | length) > 0 then "flags" else "clean" end)
     | .created_at_order = (if (.created_at_regressions | length) > 0 then "flags" else "clean" end)
+    | .caught_by = ([if .verify == "flags" then "verify_audit_chain" else empty end]
+                    + [.anchors[] | if .runbook == "mismatch" then "anchored row differs"
+                                    elif .runbook == "missing" then "anchored row missing"
+                                    elif .runbook != "match" then "anchor comparison: " + .runbook else empty end]
+                    + [.anchors[] | if (.token_over_published | not) then "token does not cover the published JSON" else empty end]
+                    | unique)
     | .detected_by_repo_procedure =
         (.verify == "flags" or ([.anchors[] | (.runbook != "match" or (.token_over_published | not))] | any))
     | .detected_with_token_over_db_row = ([.anchors[] | (.token_over_db_row | not)] | any)
     | .detected_with_skew_check = ([.anchors[] | (.skew_ok == false)] | any)
     | .detected_with_linear_rule = (.linear == "flags")
+    | .detected_with_version_order = (.version_order == "flags")
     | .detected_with_created_at_order = (.created_at_order == "flags")' <<<"$state"
 }
 
@@ -335,9 +439,21 @@ record() {  # key attacker recompute description expected observed [kind: attack
     "$(jq -r .linear <<<"$6")" \
     "$(jq -r 'if .detected_by_repo_procedure then "repo checks"
               else [if .detected_with_linear_rule then "linear rule" else empty end,
+                    if .detected_with_version_order then "version order" else empty end,
                     if .detected_with_created_at_order then "created_at order" else empty end,
                     if .detected_with_skew_check then "genTime check" else empty end]
                    | if length == 0 then "none" else join(" + ") + " only" end end' <<<"$6")"
+}
+
+# Ids where an exact copy of a pristine row (content and row_hash) now lives.
+original_copies() {
+  psql_as postgres -v orig="$1" <<'SQL'
+select coalesce(json_agg(a.id order by a.id), '[]'::json)
+  from public.audit_log a join anchor_test.pristine p on p.id = :orig
+ where a.row_hash = p.row_hash and a.action = p.action and a.detail is not distinct from p.detail
+   and a.user_id is not distinct from p.user_id and a.user_email is not distinct from p.user_email
+   and a.created_at = p.created_at
+SQL
 }
 
 EDIT_DETAIL="update public.audit_log set detail = replace(detail, 'anchor tamper test row', 'EDITED row')"
@@ -350,7 +466,9 @@ run_cases() {
 
   restore
   record baseline "$who" - "no tampering" \
-    "$(expect clean clean false "$(A A1 match true true)" | with '{created_at_regressions: []}')" \
+    "$(expect clean clean false "$(A A1 match true true)" \
+        | with "{created_at_regressions: [], version_order_violations: [], verify_broken: [],
+                 hash_versions: {v1: $LEGACY_ROWS, v2: 50}, tampered: {changed: [], added: [], removed: []}}")" \
     "$(observe A1)" control
 
   # (i) edit an old row, leave the hashes alone
@@ -373,7 +491,8 @@ alter table public.audit_log enable trigger audit_log_no_update;
 call anchor_test.recompute(:r10, :'strategy');
 SQL
     record ii_edit_old_row_recompute "$who" "$rc" "edit row 10 (before A1), recompute rows 10..50" \
-      "$(expect clean clean true "$(A A1 mismatch true false)")" "$(observe A1)"
+      "$(expect clean clean true "$(A A1 mismatch true false)" \
+          | with "{verify_broken: [], hash_versions: {v1: $LEGACY_ROWS, v2: 50}}")" "$(observe A1)"
   done
 
   # (iii-a) append forged rows after the anchor, then the next anchor A2
@@ -481,39 +600,85 @@ SQL
   record iv_g_truncate "$who" - "TRUNCATE audit_log (row-level immutability triggers do not fire)" \
     "$(expect clean clean true "$(A A1 missing true false)" | with '{rows: 0}')" "$(observe A1)"
 
-  # (v) backdated forged rows at ids below the anchored head
+  # (v) backdated forged rows at free ids below the anchored head. Each one
+  # carries a valid row_hash over its own prev_hash (anchor_test.forge_hash),
+  # so what decides is the row AFTER it by id.
+  # (v-a) version 2 row in the gap between two version 2 rows: row 26 no longer
+  # chains to its predecessor.
   restore
   attack "$who" <<'SQL'
 alter table public.audit_log disable trigger audit_log_hash_chain;
-insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash)
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
 select :gap, 'REVEAL_APPROVE', '{"forged":true,"note":"backdated approval in an id gap"}',
        '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
-       a.created_at + (b.created_at - a.created_at) / 2, a.row_hash, 'forged-placeholder'
+       a.created_at + (b.created_at - a.created_at) / 2, a.row_hash, 'forged-placeholder', 2
   from public.audit_log a, public.audit_log b
  where a.id = :r25 and b.id = :r26;
 alter table public.audit_log enable trigger audit_log_hash_chain;
 call anchor_test.forge_hash(:gap);
 SQL
   record v_a_backdated_insert_in_id_gap "$who" - \
-    "insert a forged REVEAL_APPROVE at the free id between rows 25 and 26, prev_hash = row 25" \
-    "$(expect clean flags false "$(A A1 match true true)" | with "{linear_violations: [$R26]}")" "$(observe A1)"
+    "insert a forged version 2 REVEAL_APPROVE at the free id between version 2 rows 25 and 26, prev_hash = row 25" \
+    "$(expect flags flags true "$(A A1 match true true)" \
+        | with "{verify_broken: [$R26], linear_violations: [$R26], tampered: {changed: [], added: [$GAP], removed: []}}")" \
+    "$(observe A1)"
 
+  # (v-b) version 2 row below the first row, genesis link. Caught only when
+  # the first row is version 2; a version 1 first row is accepted through its
+  # own genesis prev_hash.
   restore
   attack "$who" <<'SQL'
 alter table public.audit_log disable trigger audit_log_hash_chain;
-insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash)
-select 0, 'REVEAL_APPROVE', '{"forged":true,"note":"dated before the first row"}',
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
+select :below, 'REVEAL_APPROVE', '{"forged":true,"note":"dated before the first row"}',
        '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
-       a.created_at - interval '1 hour', repeat('0', 64), 'forged-placeholder'
-  from public.audit_log a where a.id = :r1;
+       a.created_at - interval '1 hour', repeat('0', 64), 'forged-placeholder', 2
+  from public.audit_log a order by a.id limit 1;
 alter table public.audit_log enable trigger audit_log_hash_chain;
-call anchor_test.forge_hash(0);
+call anchor_test.forge_hash(:below);
 SQL
-  record v_b_backdated_insert_genesis_link "$who" - \
-    "insert a forged row at id 0 with prev_hash = genesis" \
-    "$(expect clean flags false "$(A A1 match true true)" | with "{linear_violations: [$R1]}")" "$(observe A1)"
+  if [[ "$FIRST_VER" == 1 ]]; then
+    record v_b_backdated_insert_genesis_link "$who" - \
+      "insert a forged version 2 row below the first row (version 1), prev_hash = genesis" \
+      "$(expect clean flags false "$(A A1 match true true)" \
+          | with "{verify_broken: [], linear_violations: [$FIRST_ID], version_order: \"flags\",
+                   tampered: {changed: [], added: [$BELOW], removed: []}}")" \
+      "$(observe A1)"
+  else
+    record v_b_backdated_insert_genesis_link "$who" - \
+      "insert a forged version 2 row below the first row (version 2), prev_hash = genesis" \
+      "$(expect flags flags true "$(A A1 match true true)" \
+          | with "{verify_broken: [$FIRST_ID], linear_violations: [$FIRST_ID],
+                   tampered: {changed: [], added: [$BELOW], removed: []}}")" \
+      "$(observe A1)"
+  fi
+
+  # (v-c) version 2 row in the id gap inside the version 1 history: the row
+  # after it is version 1 and still verifies through its recorded prev_hash.
+  if (( LEGACY_ROWS > 0 )); then
+    restore
+    attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_hash_chain;
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
+select :lgap, 'REVEAL_APPROVE', '{"forged":true,"note":"backdated approval in a version 1 id gap"}',
+       '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
+       a.created_at + (b.created_at - a.created_at) / 2, a.row_hash, 'forged-placeholder', 2
+  from public.audit_log a, public.audit_log b
+ where a.id = :lh and b.id = :lh1;
+alter table public.audit_log enable trigger audit_log_hash_chain;
+call anchor_test.forge_hash(:lgap);
+SQL
+    record v_c_backdated_insert_in_legacy_id_gap "$who" - \
+      "insert a forged version 2 REVEAL_APPROVE at the free id inside the version 1 history, prev_hash = the row before the gap" \
+      "$(expect clean flags false "$(A A1 match true true)" \
+          | with "{verify_broken: [], linear_violations: [$LH1], version_order_violations: $V1_AFTER_LGAP,
+                   created_at_regressions: [], tampered: {changed: [], added: [$LGAP], removed: []}}")" \
+      "$(observe A1)"
+  fi
 
   # (vi) edit an old row, keep its original as a decoy so later links still resolve
+  # (vi-a) a version 2 row: the row after it must chain to it by id, so the
+  # decoy cannot help; and the decoy's own hash covers its (changed) id.
   restore
   attack "$who" <<'SQL'
 create temp table decoy as select * from public.audit_log where id = :r10;
@@ -532,21 +697,170 @@ update public.audit_log
 alter table public.audit_log enable trigger audit_log_no_update;
 call anchor_test.forge_hash(:r10);
 SQL
-  local original
-  original=$(psql_as postgres "${VARS[@]}" <<'SQL'
-select coalesce(json_agg(a.id order by a.id), '[]'::json)
-  from public.audit_log a join anchor_test.pristine p on p.id = :r10
- where a.row_hash = p.row_hash and a.action = p.action and a.detail is not distinct from p.detail
-   and a.user_id is not distinct from p.user_id and a.user_email is not distinct from p.user_email
-   and a.created_at = p.created_at
-SQL
-)
   record vi_edit_old_row_keep_decoy "$who" - \
-    "re-attribute row 10 to another admin; its original copy moves to the free id; no later row re-hashed" \
-    "$(expect clean flags false "$(A A1 match true true)" \
-        | with "{linear_violations: [$R11, $GAP, $R26], created_at_regressions: [$GAP],
-                 original_row_10_found_at: [$GAP]}")" \
-    "$(observe A1 | jq -c --argjson o "$original" '. + {original_row_10_found_at: $o}')"
+    "re-attribute version 2 row 10 to another admin; its original copy moves to the free id; no later row re-hashed" \
+    "$(expect flags flags true "$(A A1 match true true)" \
+        | with "{verify_broken: [$R11, $GAP, $R26], linear_violations: [$R11, $GAP, $R26],
+                 created_at_regressions: [$GAP], original_row_found_at: [$GAP],
+                 tampered: {changed: [$R10], added: [$GAP], removed: []}}")" \
+    "$(observe A1 | jq -c --argjson o "$(original_copies "$R10")" '. + {original_row_found_at: $o}')"
+
+  # (vi-b) the same on a version 1 row: the row after it is version 1 and
+  # resolves its recorded prev_hash to the decoy.
+  if (( LEGACY_ROWS > 0 )); then
+    restore
+    attack "$who" <<'SQL'
+create temp table decoy as select * from public.audit_log where id = :l3;
+update decoy set id = :lgap;
+alter table public.audit_log disable trigger audit_log_hash_chain;
+insert into public.audit_log select * from decoy;
+alter table public.audit_log enable trigger audit_log_hash_chain;
+alter table public.audit_log disable trigger audit_log_no_update;
+update public.audit_log
+   set user_id = case when user_id = '11111111-1111-4111-8111-111111111111'
+                      then '22222222-2222-4222-8222-222222222222'::uuid
+                      else '11111111-1111-4111-8111-111111111111'::uuid end,
+       user_email = case when user_email = 'admin1@example.test'
+                         then 'admin2@example.test' else 'admin1@example.test' end
+ where id = :l3;
+alter table public.audit_log enable trigger audit_log_no_update;
+call anchor_test.forge_hash(:l3);
+SQL
+    record vi_b_edit_legacy_row_keep_decoy "$who" - \
+      "re-attribute version 1 row 3 to another admin; its original copy moves to the free id in the version 1 history; no later row re-hashed" \
+      "$(expect clean flags false "$(A A1 match true true)" \
+          | with "{verify_broken: [], linear_violations: [$L4, $LGAP, $LH1], version_order: \"clean\",
+                   created_at_regressions: [$LGAP], original_row_found_at: [$LGAP],
+                   tampered: {changed: [$L3], added: [$LGAP], removed: []}}")" \
+      "$(observe A1 | jq -c --argjson o "$(original_copies "$L3")" '. + {original_row_found_at: $o}')"
+  fi
+
+  # (viii) NEW forged rows stamped hash_version 1 after the migration: does the
+  # laxer version 1 rule still admit them? Only someone who can disable the
+  # hash trigger can write such a row (the trigger stamps 2: case iii_e).
+  # (viii-a) in the gap between two version 2 rows: the stamped row itself
+  # passes (version 1 formula over row 25), row 26 does not chain to it.
+  restore
+  attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_hash_chain;
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
+select :gap, 'REVEAL_APPROVE', '{"forged":true,"note":"stamped version 1, in a version 2 id gap"}',
+       '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
+       a.created_at + (b.created_at - a.created_at) / 2, a.row_hash, 'forged-placeholder', 1
+  from public.audit_log a, public.audit_log b
+ where a.id = :r25 and b.id = :r26;
+alter table public.audit_log enable trigger audit_log_hash_chain;
+call anchor_test.forge_hash(:gap);
+SQL
+  record viii_a_v1_stamped_insert_in_id_gap "$who" - \
+    "insert a forged row stamped hash_version 1 at the free id between version 2 rows 25 and 26, prev_hash = row 25" \
+    "$(expect flags flags true "$(A A1 match true true)" \
+        | with "{verify_broken: [$R26], linear_violations: [$R26], version_order_violations: [$GAP],
+                 tampered: {changed: [], added: [$GAP], removed: []}}")" \
+    "$(observe A1)"
+
+  # (viii-b) appended after the head, then a normal write and the next anchor:
+  # accepted, like any append inside the open window.
+  restore
+  attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_hash_chain;
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
+select :next, 'REVEAL_APPROVE', '{"forged":true,"note":"stamped version 1, appended after the head"}',
+       '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
+       clock_timestamp(), a.row_hash, 'forged-placeholder', 1
+  from public.audit_log a where a.id = :r50;
+alter table public.audit_log enable trigger audit_log_hash_chain;
+call anchor_test.forge_hash(:next);
+SQL
+  psql_as postgres >>"$LOG" <<'SQL'
+set role service_role;
+insert into public.audit_log (action, detail, user_id, user_email)
+values ('LOGIN', '{"note":"a normal write after the forged row"}', '11111111-1111-4111-8111-111111111111', 'admin1@example.test');
+SQL
+  take_anchor A2
+  record viii_b_v1_stamped_append_after_anchor "$who" - \
+    "append a forged row stamped hash_version 1 after A1 (prev_hash = the head); the app then writes a row and the next anchor A2 is taken" \
+    "$(expect clean clean false "$(A A1 match true true)" "$(A A2 match true true)" \
+        | with "{verify_broken: [], version_order_violations: [$NEXT], hash_versions: {v1: $((LEGACY_ROWS + 1)), v2: 51},
+                 tampered: {changed: [], added: [$NEXT, $((NEXT + 1))], removed: []}}")" \
+    "$(observe A1 A2)"
+
+  # (viii-c) in the id gap inside the version 1 history.
+  if (( LEGACY_ROWS > 0 )); then
+    restore
+    attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_hash_chain;
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
+select :lgap, 'REVEAL_APPROVE', '{"forged":true,"note":"stamped version 1, in a version 1 id gap"}',
+       '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
+       a.created_at + (b.created_at - a.created_at) / 2, a.row_hash, 'forged-placeholder', 1
+  from public.audit_log a, public.audit_log b
+ where a.id = :lh and b.id = :lh1;
+alter table public.audit_log enable trigger audit_log_hash_chain;
+call anchor_test.forge_hash(:lgap);
+SQL
+    record viii_c_v1_stamped_insert_in_legacy_id_gap "$who" - \
+      "insert a forged row stamped hash_version 1 at the free id inside the version 1 history, prev_hash = the row before the gap" \
+      "$(expect clean flags false "$(A A1 match true true)" \
+          | with "{verify_broken: [], linear_violations: [$LH1], version_order: \"clean\", created_at_regressions: [],
+                   tampered: {changed: [], added: [$LGAP], removed: []}}")" \
+      "$(observe A1)"
+  fi
+
+  # (viii-d) the same splice as viii-a, then every row from the forged one to
+  # the head is relabelled hash_version 1 and re-hashed with the version 1
+  # formula. The verifier accepts the relabelled rows; the anchored row_hash
+  # is what changed.
+  restore
+  attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_hash_chain;
+insert into public.audit_log (id, action, detail, user_id, user_email, created_at, prev_hash, row_hash, hash_version)
+select :gap, 'REVEAL_APPROVE', '{"forged":true,"note":"stamped version 1, later rows downgraded"}',
+       '22222222-2222-4222-8222-222222222222', 'admin2@example.test',
+       a.created_at + (b.created_at - a.created_at) / 2, a.row_hash, 'forged-placeholder', 1
+  from public.audit_log a, public.audit_log b
+ where a.id = :r25 and b.id = :r26;
+alter table public.audit_log enable trigger audit_log_hash_chain;
+call anchor_test.recompute(:gap, 'sql_v1');
+SQL
+  record viii_d_v1_splice_and_downgrade_later_rows "$who" sql_v1 \
+    "insert a forged row stamped hash_version 1 between rows 25 and 26, then relabel rows 26..50 as hash_version 1 and re-hash them" \
+    "$(expect clean clean true "$(A A1 mismatch true false)" \
+        | with "{verify_broken: [], version_order: \"flags\", hash_versions: {v1: $((LEGACY_ROWS + 26)), v2: 25}}")" \
+    "$(observe A1)"
+
+  # (ix) columns the hash does not cover. Version 1 hashes neither ip nor
+  # subject_id (nor id); version 2 hashes every column.
+  if (( LEGACY_ROWS > 0 )); then
+    restore
+    attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_no_update;
+update public.audit_log
+   set ip = '203.0.113.99', subject_id = '44444444-4444-4444-8444-444444444444'
+ where id = :l5;
+alter table public.audit_log enable trigger audit_log_no_update;
+SQL
+    record ix_a_edit_ip_subject_on_v1_row "$who" - \
+      "change ip and subject_id of version 1 row 5 (before A1), hashes untouched" \
+      "$(expect clean clean false "$(A A1 match true true)" \
+          | with "{verify_broken: [], version_order: \"clean\", created_at_regressions: [],
+                   tampered: {changed: [$L5], added: [], removed: []}}")" \
+      "$(observe A1)"
+  fi
+
+  restore
+  attack "$who" <<'SQL'
+alter table public.audit_log disable trigger audit_log_no_update;
+update public.audit_log
+   set ip = '203.0.113.99', subject_id = '44444444-4444-4444-8444-444444444444'
+ where id = :r10;
+alter table public.audit_log enable trigger audit_log_no_update;
+SQL
+  record ix_b_edit_ip_subject_on_v2_row "$who" - \
+    "change ip and subject_id of version 2 row 10 (before A1), hashes untouched" \
+    "$(expect flags clean true "$(A A1 match true true)" \
+        | with "{verify_broken: [$R10], tampered: {changed: [$R10], added: [], removed: []}}")" \
+    "$(observe A1)"
 
   # (vii) the anchor record itself is changed after a rewrite (case ii, replay)
   restore
@@ -618,6 +932,28 @@ SQL
     "$(expect clean clean false "$(A A1 match true true)" | with "{created_at_regressions: [$backdated]}")" \
     "$(observe A1 | jq -c --argjson id "$backdated" '. + {backdated_row_id: $id}')"
 
+  # The key holder cannot stamp a row hash_version 1 or supply its hashes: the
+  # trigger overwrites all three.
+  restore
+  local stamped
+  stamped=$(psql_as postgres <<'SQL'
+set role service_role;
+insert into public.audit_log (action, detail, user_id, user_email, hash_version, prev_hash, row_hash)
+values ('REVEAL_APPROVE', '{"forged":true,"via":"service_role","note":"asks for hash_version 1"}',
+        '22222222-2222-4222-8222-222222222222', 'admin2@example.test', 1, repeat('0', 64), repeat('a', 64))
+returning json_build_object('stored_hash_version', hash_version,
+                            'supplied_prev_hash_kept', prev_hash = repeat('0', 64),
+                            'supplied_row_hash_kept', row_hash = repeat('a', 64));
+SQL
+)
+  jq -e . <<<"$stamped" >/dev/null || die "service-role insert with hash_version 1 returned '$stamped'"
+  record iii_e_service_role_v1_stamp_overridden service_role - \
+    "a service-role key holder inserts a row asking for hash_version 1 with its own prev_hash and row_hash" \
+    "$(expect clean clean false "$(A A1 match true true)" \
+        | with '{stored_hash_version: 2, supplied_prev_hash_kept: false, supplied_row_hash_kept: false,
+                 version_order: "clean"}')" \
+    "$(observe A1 | jq -c --argjson r "$stamped" '. + $r')" blocked
+
   restore
   local upd del refused
   upd=$(psql_as postgres "${VARS[@]}" 2>&1 <<'SQL' || true
@@ -672,6 +1008,8 @@ jq -n \
   --arg dirty "$(git -C "$ROOT" -c core.fsmonitor=false status --porcelain -- scripts supabase 2>/dev/null | head -c 1)" \
   --arg work "$WORK" \
   --arg ids "r1=$R1 r9=$R9 r10=$R10 r11=$R11 r25=$R25 gap=$GAP r26=$R26 r40=$R40 r41=$R41 r45=$R45 r46=$R46 r50=$R50" \
+  --arg legacy "$LEGACY_ROWS" --arg split "$SPLIT" --arg first "id $FIRST_ID, hash_version $FIRST_VER" \
+  --arg lids "l3=$L3 l4=$L4 l5=$L5 l_before_gap=$LH lgap=$LGAP l_after_gap=$LH1 l_last=$LLAST below=$BELOW next=$NEXT" \
   --arg load_start "$LOAD_START" --arg load_end "$(load_avg)" \
   --arg db_s "$DB_START_S" --arg seed_s "$SEED_S" --arg cases_s "$CASES_S" --arg total_s "$(since "$T0")" \
   --arg generated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -681,8 +1019,10 @@ jq -n \
      environment: {project_id: $project, postgres_image: $image, server_version: $pre.server_version,
                    openssl: $openssl, supabase_cli: $cli},
      preconditions: $pre,
-     seed: {rows: 50, row_ids: $ids, anchored_head: $a1.anchor.id, note:
-            "rows 1..40 written, A1 anchors row 40, rows 41..50 written after A1; one rolled-back insert leaves the id gap"},
+     seed: {rows: 50, row_ids: $ids, anchored_head: $a1.anchor.id,
+            legacy_rows: ($legacy | tonumber), legacy_row_ids: $lids, split_migration: $split,
+            first_row: $first, note:
+            "legacy rows (hash_version 1) written before the split migration, one rolled-back insert leaves an id gap among them; then rows 1..40 (hash_version 2) written, A1 anchors row 40, rows 41..50 written after A1; one rolled-back insert leaves the id gap after row 25"},
      anchor_A1: $a1,
      timing: {db_start_s: ($db_s | tonumber), seed_and_anchor_s: ($seed_s | tonumber),
               cases_s: ($cases_s | tonumber), total_s: ($total_s | tonumber),
@@ -693,18 +1033,27 @@ jq -n \
        total: ($cases | length),
        passed: ([$cases[] | select(.pass)] | length),
        failed: ([$cases[] | select(.pass | not)] | length),
+       distinct_attack_cases: ([$cases[] | select(.kind == "attack") | .case] | unique | length),
        control_false_alarm: ([$cases[] | select(.kind == "control") | .observed.detected_by_repo_procedure
-                                or .observed.detected_with_linear_rule or .observed.detected_with_created_at_order
+                                or .observed.detected_with_linear_rule or .observed.detected_with_version_order
+                                or .observed.detected_with_created_at_order
                                 or .observed.detected_with_skew_check] | any),
-       note: "caught_only_by_<check>: attack cases the repo procedure (verify_audit_chain + RUNBOOK row_hash comparison + token over the published JSON) misses and <check> catches; a case can be listed under more than one check",
+       note: "repo procedure = verify_audit_chain() (hash_version 2 rows must chain to the previous row by id; hash_version 1 rows may chain through their recorded prev_hash) + RUNBOOK row comparison at the anchored id + token over the published JSON. caught_only_by_<check>: attack cases the repo procedure misses and <check>, which is NOT in the repo, catches; a case can be listed under more than one check. linear rule = the version 2 chaining rule applied to version 1 rows too; version order = no hash_version 1 row above a hash_version 2 row",
+       same_outcome_for_every_attacker: ([$cases[] | select(.kind == "attack") | {case, d: .observed.detected_by_repo_procedure}]
+                                         | group_by(.case) | all(.[]; ([.[].d] | unique | length) == 1)),
+       repo_procedure_catches: ([$cases[] | select(.kind == "attack" and .observed.detected_by_repo_procedure)
+                                 | {case, by: .observed.caught_by}] | group_by(.case)
+                                | map({key: .[0].case, value: ([.[].by[]] | unique)}) | from_entries),
        blocked_attempts: ([$cases[] | select(.kind == "blocked") | .case] | unique),
        detected_by_repo_procedure: ([$cases[] | select(.kind == "attack" and .observed.detected_by_repo_procedure) | .case] | unique),
        undetected_by_repo_procedure: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not)) | .case] | unique),
        caught_only_by_linear_rule: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_linear_rule) | .case] | unique),
+       caught_only_by_version_order: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_version_order) | .case] | unique),
        caught_only_by_created_at_order: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_created_at_order) | .case] | unique),
        caught_only_by_genTime_check: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not) and .observed.detected_with_skew_check) | .case] | unique),
        undetected_by_every_check: ([$cases[] | select(.kind == "attack" and (.observed.detected_by_repo_procedure | not)
                                      and (.observed.detected_with_linear_rule | not)
+                                     and (.observed.detected_with_version_order | not)
                                      and (.observed.detected_with_created_at_order | not)
                                      and (.observed.detected_with_skew_check | not)) | .case] | unique)
      }

@@ -402,44 +402,63 @@ npm run demo:seed / npm run demo:wipe
 ### Audit anchor tamper test
 
 `bash scripts/audit-anchor-tamper-test.sh` copies `supabase/` to a scratch
-directory with its own project id and port (55822), starts that database with
-every migration, writes 50 audit rows the way the app does (service-role INSERT
-through the hash trigger) and anchors the head after row 40 the way
-`.github/workflows/audit-anchor.yml` does — except that the RFC 3161 token
-comes from a local self-signed test TSA, not FreeTSA, so nothing leaves the
-machine. It then tampers with the ledger as `supabase_admin` (superuser) and as
-`postgres` (table owner, not a superuser) and records what
-`verify_audit_chain()`, the RUNBOOK §5b `row_hash` comparison and the TSA token
-(`scripts/verify-audit-anchor.sh`, which also checks a published anchor
-offline) report. The database and its volume are deleted afterwards. Needs
-Docker, the Supabase CLI, `jq` and OpenSSL 3 (`OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl`
-on macOS). Run on 2026-12-07 against the migrations at `a860853`: 43/43 cases
-matched the expected outcome.
+directory with its own project id and port (55822) and starts that database
+with the migrations before `20261207120000` (hash version 2). It writes 12
+audit rows through the version 1 trigger, applies the remaining migrations —
+so those rows are real `hash_version = 1` history, as in production — then
+writes 50 rows the way the app does now (service-role INSERT, version 2) and
+anchors the head after row 40 the way `.github/workflows/audit-anchor.yml`
+does, except that the RFC 3161 token comes from a local self-signed test TSA,
+not FreeTSA, so nothing leaves the machine. It then tampers with the ledger as
+`supabase_admin` (superuser) and as `postgres` (table owner, not a superuser)
+and records what `verify_audit_chain()`, the RUNBOOK §5b `row_hash` comparison
+and the TSA token (`scripts/verify-audit-anchor.sh`, which also checks a
+published anchor offline) report. Forged rows carry a valid `row_hash` (the
+attacker replays the trigger, asks the verifier, or calls
+`private.audit_row_hash_v2()`; the three agree). The database and its volume
+are deleted afterwards. Needs Docker, the Supabase CLI, `jq` and OpenSSL 3
+(`OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl` on macOS). Run on
+2026-12-07 against the migrations at `cc510e2`: 60/60 case runs matched the
+expected outcome (27 attack cases: 14 caught, 13 not);
+`ANCHOR_TEST_LEGACY_ROWS=0` runs the same on a chain with no version 1 rows.
 
 | Tampering by a database administrator | `verify_audit_chain()` | Anchor check | Caught |
 |---|---|---|---|
-| Edit an old row, leave the hashes | flags the row | match | yes |
-| Edit or delete an old row, then re-hash every later row | clean | `row_hash` differs; the token does not cover the row now at that id | yes |
+| Edit an old row, leave the hashes (version 2: `ip` and `subject_id` included) | flags the row | match | yes |
+| Edit, delete or insert a row before the anchor, then re-hash every later row (as version 2, or relabelled version 1) | clean | `row_hash` differs; the token does not cover the row now at that id | yes |
 | Delete the anchored row and everything after it, or `TRUNCATE` | clean | row missing | yes |
 | Delete one row without re-hashing | flags the next row | match | yes |
+| Insert a forged row — stamped version 2 or version 1 — at a free id between two version 2 rows | flags the row after it | match | yes |
+| Re-attribute a version 2 row and keep its original copy at a free id | flags the next row and the copy | match | yes |
 | Replace the anchored JSON in the comment, keep the token | clean | token fails | yes |
-| Rewrite or delete rows written after the newest anchor; append forged rows (the service-role key alone can append) | clean | match | no — the next anchor freezes whatever is there |
+| Rewrite or delete rows written after the newest anchor; append forged rows, stamped either version (the service-role key alone can append, always as version 2) | clean | match | no — the next anchor freezes whatever is there |
 | Append a forged row with an old `created_at` (the service-role key alone can: the trigger keeps a caller-supplied `created_at`) | clean | match | no — only a `created_at`-order check (not in the repo) flags it |
-| Insert a backdated forged row at a free id (an id gap, or id 0 with a genesis `prev_hash`) | clean | match | no |
-| Re-attribute an old row and keep its original copy at a free id | clean | match | no (the original survives, out of place) |
+| Insert a forged row — either stamp — at a free id inside the version 1 history, or below the first row | clean | match | no |
+| Re-attribute a version 1 row and keep its original copy at a free id | clean | match | no (the original survives, out of place) |
+| Change `ip` or `subject_id` of a version 1 row | clean | match | no — version 1 hashes neither |
 | Re-stamp a rewritten head with a fresh token, paste it into the old comment | clean | match, token valid | only if the token's genTime is compared with the comment time (`--claimed-time`) |
 
-The free-id cases pass because `verify_audit_chain()` accepts a row whose
-recorded `prev_hash` names any existing row, or genesis, and an anchor pins one
-`row_hash`, not the set of rows before it. The test also reports a stricter
-rule that is not in the migrations — every `prev_hash` equals the previous
-row's `row_hash` by id — which catches those three; production would need an
-allow-list for the rows the migrations document as exceptions (backfilled early
-rows, the 2026-09-23 race). It also reports whether `created_at` ever goes
-backwards by id, which catches the backdated append and the kept original;
-in production that check needs a small tolerance, because `created_at` is the
-transaction start while ids follow the order the chain lock is taken.
-Service-role `UPDATE` and `DELETE` are refused by the immutability trigger.
+Since `20261207120000` a version 2 row must chain to the row before it by id,
+so a forged, moved or replaced row is reported whenever the row after it is
+version 2. The rows written before that migration keep the older rule — a
+recorded `prev_hash` may name any existing row, or genesis — and an anchor
+pins one `row_hash`, not the set of rows before it. So the version 1 part of
+the ledger (every id below the first version 2 row) still accepts a newly
+forged row at a free id and a rewritten row with a kept original, and nothing
+ties its `ip` or `subject_id` to the hash. Stamping a new row version 1 does
+not help outside that range: between version 2 rows it breaks the next row,
+and relabelling later rows changes the anchored `row_hash`. The test also
+reports rules that are not in the migrations: the version 2 chaining rule
+applied to every row, which catches all the free-id cases (production would
+need an allow-list for the rows the migrations document as exceptions:
+backfilled early rows, the 2026-09-23 race); "no version 1 row above a version
+2 row", which catches a version 1 stamp used after the migration but not one
+inside the version 1 history; and `created_at` never going backwards by id,
+which catches the backdated append and the kept original (in production that
+check needs a small tolerance, because `created_at` is the transaction start
+while ids follow the order the chain lock is taken). Service-role `UPDATE` and
+`DELETE` are refused by the immutability trigger, and the hash trigger
+overrides a `hash_version`, `prev_hash` or `row_hash` the inserter supplies.
 
 ---
 
