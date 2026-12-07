@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 from pathlib import Path
 
@@ -29,6 +30,15 @@ def _facemasker_calls(filename: str) -> list[dict]:
                 constants[node.targets[0].id] = ast.literal_eval(node.value)
             except ValueError:
                 continue
+        # Constants imported from sibling modules (e.g. reveal_job takes the
+        # view renderer's detection settings so both caches see the same boxes).
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0 \
+                and (ML_ROOT / f"{node.module}.py").exists():
+            module = importlib.import_module(node.module)
+            for alias in node.names:
+                value = getattr(module, alias.name, None)
+                if isinstance(value, (int, float, str, tuple)):
+                    constants[alias.asname or alias.name] = value
     calls = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "FaceMasker":
@@ -90,7 +100,7 @@ def test_cli_preset_and_basis_are_recorded(tmp_path):
                  "--report", str(report)]) in (0, 2)
     config = json.loads(report.read_text(encoding="utf-8"))["configuration"]
     assert config["preset"] == "reveal"
-    assert config["masker"]["haar_min_size"] == [20, 20]
+    assert config["masker"]["haar_min_size"] == [24, 24]
     assert config["masker"]["merge_iou"] == 0.7
     assert config["data_basis"] == {"kind": "synthetic", "name": "noise"}
 

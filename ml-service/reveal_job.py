@@ -45,7 +45,7 @@ import cv2
 import numpy as np
 
 from crypto_utils import decrypt_bytes, master_key_candidates
-from face_masker import FaceMasker
+from face_masker import DEFAULT_MERGE_IOU, FaceMasker
 from ffmpeg_bin import ffmpeg
 from hierarchical_keys import unseal_at_index
 from privacy_protection import (
@@ -63,7 +63,15 @@ from privacy_schedule import (
     PrivacyScheduleUnavailable,
     get_privacy_schedule_cache,
 )
-from view_renderer import abort_encoder, finish_encoder, verify_rendered_video
+from view_renderer import (
+    _HAAR_MIN_NEIGHBORS as VIEW_HAAR_MIN_NEIGHBORS,
+    _HAAR_MIN_SIZE as VIEW_HAAR_MIN_SIZE,
+    _HAAR_SCALE as VIEW_HAAR_SCALE,
+    _PAD_RATIO as VIEW_PAD_RATIO,
+    abort_encoder,
+    finish_encoder,
+    verify_rendered_video,
+)
 
 # One reveal at a time: the frame loop is CPU-bound (InsightFace + cubist +
 # x264) and shares the box with live recording. Everything blocking runs in
@@ -1083,9 +1091,16 @@ class RevealProcessor:
         unambiguous — see ``FaceMasker.mask_reveal``).
 
         Uses the shared FaceMasker (Haar every frame + InsightFace every Nth
-        + persistence cache), so a non-target person is protected at least as
-        well as in the baked/on-demand views — previously a frontal-only Haar
-        pass here rendered profile/tilted bystanders in clear.
+        + persistence cache) with the on-demand view renderer's detection
+        settings, and paints a second cache merged at the view renderer's IoU
+        (``paint_merge_iou``) plus every other tracked face. Given identical
+        detections, outside the target's own tight box nothing is left
+        untouched that playback masks (thesis RQ2); inside it, an undetected
+        non-target face in front of the target is shown (see
+        ``FaceMasker._render_reveal``). The target's padding stays masked.
+        The tracking cache (merge IoU 0.7) decides the exemption, so a
+        bystander's persisted box is not swallowed by the target box when the
+        two overlap.
 
         ``identify=False`` (a frame captured in privacy mode, ADR 0012): the
         masker places its boxes with the detector alone, so not even the
@@ -1095,12 +1110,15 @@ class RevealProcessor:
         if not hasattr(self, "_masker"):
             self._masker = FaceMasker(
                 self.engine,
-                haar_scale=1.05,
-                haar_neighbors=3,
-                haar_min_size=(20, 20),
-                pad_ratio=0.35,
+                # Detection settings MUST stay equal to view_renderer's: the
+                # paint cache then holds exactly the playback masker's boxes.
+                haar_scale=VIEW_HAAR_SCALE,
+                haar_neighbors=VIEW_HAAR_MIN_NEIGHBORS,
+                haar_min_size=VIEW_HAAR_MIN_SIZE,
+                pad_ratio=VIEW_PAD_RATIO,
                 fail_closed=True,
                 merge_iou=0.7,
+                paint_merge_iou=DEFAULT_MERGE_IOU,
             )
         self._masker.embeddings_allowed = identify
         return self._masker.mask_reveal(frame, keep_boxes)
