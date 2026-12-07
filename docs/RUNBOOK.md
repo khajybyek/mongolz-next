@@ -170,6 +170,21 @@ insert race closed in 20260923100000). Version 2 rows have no such tolerance: ea
 immediately before it by id, so a row spliced into an id gap (or appended with a forged link) is caught —
 the row after it is reported even when the anchored head is unchanged.
 
+**The version 1 seal (20261207140000).** The migration wrote one `AUDIT_V1_SEALED` row through the
+normal trigger (a version 2 row, so the next daily anchor fixes it): its `detail` records the count,
+min/max id and a SHA-256 digest over every column of every version 1 row
+(`private.audit_v1_seal_detail()`, rule in the migration header). The verifier recomputes it on every
+call and also reports a version 1 row above the seal or with a `subject_id`, a non-version-1 row
+inside the sealed id range, a second or missing seal (then the last version 1 row is reported), and
+the trigger refuses a second seal. **The seal row reported** (`expected_hash` / `actual_hash` = digest
+now / digest sealed) means a version 1 row was added, removed or changed in some column since the
+seal — treat it like any other broken row: preserve, do not re-seal. Re-sealing by hand means
+rewriting the seal row and re-hashing everything after it, which only the anchor (§5b) catches.
+`claim_reveal_job()` counts only version 2 ledger rows. After a restore (§3.2) every row, the seal
+included, is re-hashed as version 2, so no version 1 rows remain and the seal checks have nothing to
+compare: the restored chain verifies without a fresh seal (none is possible), and is checked against
+the backup, not the anchors.
+
 Before the first push of 20261207120000, count rows the new verifier will report that the old one
 skipped: `select count(*) from audit_log where row_hash is null;` — expected 0 (every NULL was
 backfilled). If not 0, they will turn `/api/slo-status` and `/api/audit/verify` red right after the push:
@@ -1231,7 +1246,8 @@ written after the newest anchor are not yet covered (up to one day), and the
 anchor shows *that* history changed, not what it was before. An anchor fixes a
 `row_hash`, so it can only catch edits the hash covers: for version 1 rows
 (before 20261207120000) neither `ip` nor `id`, nor a `|` moved between
-`detail`, `user_id` and `user_email` (§2.3d).
+`detail`, `user_id` and `user_email` (§2.3d) — those are covered through the
+`AUDIT_V1_SEALED` row (20261207140000) once an anchor at or after it exists.
 
 **Recompute one version 2 row outside the database** (no PostgreSQL code
 trusted — ADR 0004 amendment):

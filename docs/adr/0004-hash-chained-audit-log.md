@@ -2,7 +2,9 @@
 
 * **Status:** Accepted — amended 2026-12-07 (hash version 2 and
   `subject_id`; see
-  [Amendment](#amendment--2026-12-07-hash-version-2-and-subject_id))
+  [Amendment](#amendment--2026-12-07-hash-version-2-and-subject_id);
+  version 1 seal, see
+  [Amendment 2](#amendment-2--2026-12-07-the-version-1-history-is-sealed))
 * **Date:** 2026-02-22
 
 ## Context
@@ -181,3 +183,24 @@ human-readable string was load-bearing.
   (`private.fail_reveal_jobs_without_subject_ledger()`; production: one
   stale `pending_approval` job) so none waits in `queued` for ever.
 - Recomputing one row by hand: RUNBOOK §5b.
+
+## Amendment 2 — 2026-12-07: the version 1 history is sealed
+
+Migration `20261207140000_seal_audit_v1_history.sql`. A local tamper test
+showed that the version 1 rule left the pre-amendment history outside the
+anchor's reach: a forged row at a free id, a rewrite that keeps the
+original at a free id, or a changed `ip` / `subject_id` on a version 1 row
+verified clean, and `claim_reveal_job()` would have accepted an old version
+1 ledger row re-pointed at a new job. The migration writes one
+`AUDIT_V1_SEALED` row through the trigger (so it is a version 2 row and the
+next anchor covers it) whose detail is a canonical JSON
+`{"count","digest","max_id","migration","min_id"}`; the digest is SHA-256
+over every column of every version 1 row, length-prefixed as in version 2
+(`private.audit_v1_seal_detail()`). `verify_audit_chain()` keeps both
+per-row rules and also reports a seal mismatch, version 1 rows above the
+seal or with a `subject_id`, other rows inside the sealed id range, and a
+second or missing seal; the trigger refuses a second seal; the claim counts
+only `hash_version = 2` ledger rows. Not covered: rows since the newest
+anchor (the seal included until the next one), a backdated `created_at`
+from the service role, and a re-stamped TSA token. A restored chain has no
+version 1 rows left, so the seal checks are idle there (RUNBOOK §2.3d).

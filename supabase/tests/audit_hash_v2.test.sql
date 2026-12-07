@@ -7,7 +7,9 @@
 --     under version 2;
 --   * verify_audit_chain() checks version 1 history and version 2 rows each by
 --     its own version, and reports tampering with any version 2 column,
---     subject_id included (the same edits on a version 1 row go unseen), and
+--     subject_id included (the same edits on a version 1 row pass the row's
+--     own version 1 check; since 20261207140000 the seal reports them —
+--     supabase/tests/audit_v1_seal.test.sql has the full set), and
 --     a version 2 row spliced into an id gap or appended with a forged link;
 --   * stale jobs whose ledger rows carry no subject_id are failed, not left
 --     queued for ever;
@@ -411,6 +413,7 @@ declare
   tail text;
   v1_x bigint;
   v1_y bigint;
+  seal_id bigint;
   a_id bigint;
   b_id bigint;
   c_id bigint;
@@ -436,7 +439,8 @@ declare
     array['created_at = created_at + interval ''1 second''',                      'b'],
     array[format('subject_id = %L', other),                                       'b'],
     array['subject_id = null',                                                    'b'],
-    array['hash_version = 1',                                                     'b'],
+    -- 20261207140000: a version 1 row above the seal; the seal's digest changes.
+    array['hash_version = 1',                                                     'seal,b'],
     array['row_hash = null',                                                      'b,c'],
     array['id = id + 1000000',                                                    'moved']
   ];
@@ -447,6 +451,12 @@ begin
   if exists (select 1 from public.verify_audit_chain()) then
     raise exception 'fixture precondition: audit chain already broken before the test';
   end if;
+
+  -- Production shape (20261207140000): version 1 history, its seal, then
+  -- version 2 rows. Sections 3/3b wrote version 2 rows above any history this
+  -- block could add, and a version 2 row below the highest version 1 id is
+  -- reported — so start from an empty ledger (rolled back with the file).
+  truncate public.audit_log;
 
   -- 4a. History, written as the version 1 trigger wrote it (simulated with the
   -- trigger off; hash_version takes its default, 1).
@@ -465,8 +475,19 @@ begin
   if (select count(*) from public.audit_log where id in (v1_x, v1_y) and hash_version = 1 and subject_id is null) <> 2 then
     raise exception 'history rows are not version 1';
   end if;
+  -- Unsealed, the last version 1 row is reported (20261207140000); sealed,
+  -- the history verifies, and the seal (a version 2 row) follows its tail.
+  select array_agg(v.id order by v.id) into broken from public.verify_audit_chain() v;
+  if broken is distinct from array[v1_y] then
+    raise exception 'unsealed version 1 history: verify_audit_chain() reported % instead of {%}', broken, v1_y;
+  end if;
+  seal_id := private.seal_audit_v1_history();
+  if (select prev_hash from public.audit_log where id = seal_id) is distinct from tail then
+    raise exception 'the seal is not chained to the version 1 tail';
+  end if;
+  select row_hash into tail from public.audit_log where id = seal_id;
   if exists (select 1 from public.verify_audit_chain()) then
-    raise exception 'version 1 history does not verify';
+    raise exception 'sealed version 1 history does not verify';
   end if;
 
   -- 4b. New rows: version 2, whatever the inserter sends for the hash columns.
@@ -487,7 +508,7 @@ begin
     end if;
   end loop;
   if (select prev_hash from public.audit_log where id = a_id) is distinct from tail then
-    raise exception 'the first version 2 row is not chained to the version 1 tail';
+    raise exception 'the first version 2 row is not chained to the seal of the version 1 tail';
   end if;
   if (select prev_hash from public.audit_log where id = b_id)
      is distinct from (select row_hash from public.audit_log where id = a_id) then
@@ -553,15 +574,24 @@ begin
   -- 4c. Tampering, as the table owner with the guard off (rolled back).
   execute 'alter table public.audit_log disable trigger audit_log_no_update';
 
-  -- On version 1 history the '|' re-attribution is invisible, and so is a
-  -- changed ip (not covered): the residual this migration cannot fix.
+  -- On version 1 history the '|' re-attribution keeps the row's own hash,
+  -- and ip is not covered by it: the version 1 rule cannot see either. Since
+  -- 20261207140000 the seal does (it reports the seal row).
   update public.audit_log set detail = 'p', user_id = u, user_email = '|E' where id = v1_x;
-  update public.audit_log set ip = '198.51.100.1' where id = v1_y;
-  if exists (select 1 from public.verify_audit_chain()) then
-    raise exception 'fixture: version 1 was expected to miss the re-attribution and the ip';
+  select array_agg(v.id order by v.id) into broken from public.verify_audit_chain() v;
+  if broken is distinct from array[seal_id] then
+    raise exception 'the ''|'' re-attribution of a version 1 row: reported % instead of the seal {%}', broken, seal_id;
   end if;
   update public.audit_log set detail = 'p|' || u::text, user_id = null, user_email = 'E' where id = v1_x;
+  update public.audit_log set ip = '198.51.100.1' where id = v1_y;
+  select array_agg(v.id order by v.id) into broken from public.verify_audit_chain() v;
+  if broken is distinct from array[seal_id] then
+    raise exception 'a changed ip on a version 1 row: reported % instead of the seal {%}', broken, seal_id;
+  end if;
   update public.audit_log set ip = '192.0.2.1' where id = v1_y;
+  if exists (select 1 from public.verify_audit_chain()) then
+    raise exception 'fixture: restoring the version 1 rows left the chain broken';
+  end if;
 
   -- On a version 2 row every change is reported.
   select * into orig from public.audit_log where id = b_id;
@@ -576,6 +606,9 @@ begin
     elsif cases[i][2] = 'b,c' then
       moved := b_id;
       expected := array[b_id, c_id];
+    elsif cases[i][2] = 'seal,b' then
+      moved := b_id;
+      expected := array[seal_id, b_id];
     else
       moved := b_id;
       expected := array[b_id];
