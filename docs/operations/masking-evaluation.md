@@ -135,7 +135,9 @@ production masker configuration (`--preset`):
 |---|---|---|---|---|
 | `live` | `recording_pipeline.RecordingSession` (live HLS, legacy baked MP4) | 1.1 / 8 / 60 px | 0.30 | InsightFace every 5th frame, confidence 0.55, 15-frame persistence |
 | `view` | `view_renderer` (playback view, evidence stills) | 1.05 / 3 / 24 px | 0.35 | `FaceMasker` defaults |
-| `reveal` | `reveal_job.RevealJob._selective_blur` (every non-target face) | 1.05 / 3 / 20 px | 0.35 | cache merge IoU 0.7 |
+| `reveal` | `reveal_job.RevealJob._selective_blur` (every non-target face) | 1.05 / 3 / 24 px (the view's settings) | 0.35 | tracking cache merge IoU 0.7 + paint cache merged at the playback IoU 0.4 |
+
+The recall numbers below for `reveal` were measured with the earlier reveal preset (Haar min size 20 px, no paint cache). Since the reveal paints exactly what playback paints (PR #76), its per-frame exposure of non-target faces equals the `view` row.
 
 All three run fail-closed with the `buffalo_l` SCRFD detector at 320×320 on a
 copy of the frame scaled to at most 640 px. `tests/test_recall_eval.py` pins

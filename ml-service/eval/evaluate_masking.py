@@ -25,7 +25,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from face_masker import Box, FaceMasker  # noqa: E402
+from face_masker import DEFAULT_MERGE_IOU, Box, FaceMasker  # noqa: E402
 from recording_pipeline import (  # noqa: E402
     BLUR_PAD_RATIO,
     BLUR_PERSIST_FRAMES,
@@ -63,10 +63,13 @@ PRESETS: dict[str, dict[str, object]] = {
         "haar_scale": VIEW_HAAR_SCALE, "haar_neighbors": VIEW_HAAR_MIN_NEIGHBORS,
         "haar_min_size": VIEW_HAAR_MIN_SIZE, "pad_ratio": VIEW_PAD_RATIO,
     },
-    # reveal_job.RevealProcessor._selective_blur: every non-target face of a reveal.
+    # reveal_job.RevealProcessor._selective_blur: every non-target face of a
+    # reveal. Detection settings equal the view's, so the paint cache (merged
+    # at the playback IoU) holds exactly the playback masker's boxes.
     "reveal": {
-        "haar_scale": 1.05, "haar_neighbors": 3, "haar_min_size": (20, 20),
-        "pad_ratio": 0.35, "merge_iou": 0.7,
+        "haar_scale": VIEW_HAAR_SCALE, "haar_neighbors": VIEW_HAAR_MIN_NEIGHBORS,
+        "haar_min_size": VIEW_HAAR_MIN_SIZE, "pad_ratio": VIEW_PAD_RATIO,
+        "merge_iou": 0.7, "paint_merge_iou": DEFAULT_MERGE_IOU,
     },
 }
 # Media that is not the operator's own consented footage must say what it is.
