@@ -58,6 +58,7 @@ import {
   type AuditRow as AuditFeedRow,
 } from "./live-activity-feed";
 import { probeDb, probeMl } from "@/lib/health-probes";
+import { NONE_SHARED_KEY, noCameraShared } from "@/lib/camera-visibility";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Trend window: 14 KST days, split into "last 7" vs "previous 7". */
@@ -147,6 +148,10 @@ export default async function DashboardPage({
   const trend = shapeRows<DailyAlertRow>(trendRes, scope.alerts, { rowsProveAccess: false });
   const cameraList = shapeRows(cameraRowsRes, scope.cameras, { limit: 6 });
   const recordingList = shapeRows(recordingRowsRes, scope.recordings, { limit: 4 });
+  // Camera visibility is default-deny (migration 20261207100000): a viewer
+  // nobody has shared a camera with reads every camera figure as empty. The
+  // camera list covers enabled and disabled cameras, so "none" means none.
+  const noneShared = cameraList.state === "ok" && noCameraShared(profile.role, cameraList.rows.length);
 
   // "—" plus a reason, never a fabricated zero.
   const deniedKey: TranslationKey = mfaOk ? "metric_no_access" : "metric_mfa_session";
@@ -362,7 +367,7 @@ export default async function DashboardPage({
           value={formatMetric(recordings)}
           icon={FileVideo}
           accent="default"
-          hint={hintFor(recordings, !isAdmin ? t("metric_scoped_permissions") : undefined)}
+          hint={hintFor(recordings, noneShared ? t("cam_none_shared_short") : !isAdmin ? t("metric_scoped_permissions") : undefined)}
           href={recordings.state === "ok" ? "/playback" : undefined}
         />
       </section>
@@ -416,7 +421,7 @@ export default async function DashboardPage({
             <StatusRow icon={Server} label={t("dash_ml_service")} value={mlHealth.ok ? t("operational") : t("status_ml_down")} status={mlHealth.ok ? "ok" : "down"} />
             <StatusRow icon={Database} label={t("dash_database")} value={dbHealth.ok ? t("status_db_connected") : t("status_db_down")} status={dbHealth.ok ? "ok" : "down"} />
             <div className="border-t border-border" />
-            <StatusRow icon={Cctv} label={t("dash_enabled_cameras")} value={formatMetric(cameras)} note={hintFor(cameras)} />
+            <StatusRow icon={Cctv} label={t("dash_enabled_cameras")} value={formatMetric(cameras)} note={hintFor(cameras, noneShared ? t("cam_none_shared_short") : undefined)} />
             <StatusRow icon={Bell} label={t("alerts_24h")} value={formatMetric(alerts24h)} note={hintFor(alerts24h)} />
           </div>
           {isAdmin && (
@@ -518,7 +523,7 @@ export default async function DashboardPage({
           {cameraList.state !== "ok" ? (
             <MetricPanel state={cameraList.state} mfaOk={mfaOk} t={t} retryHref="/dashboard" />
           ) : cameraList.rows.length === 0 ? (
-            <Empty icon={Cctv} message={t("dash_no_cameras")} size="compact" className="border-dashed bg-transparent shadow-none"
+            <Empty icon={Cctv} message={noneShared ? t(NONE_SHARED_KEY) : t("dash_no_cameras")} size="compact" className="border-dashed bg-transparent shadow-none"
               action={isAdmin ? <Link href={"/cameras" as never} className="btn-secondary btn-sm">{t("dash_manage")}<ArrowRight className="h-3.5 w-3.5" /></Link> : undefined}
             />
           ) : (
@@ -545,7 +550,7 @@ export default async function DashboardPage({
           {recordingList.state !== "ok" ? (
             <MetricPanel state={recordingList.state} mfaOk={mfaOk} t={t} retryHref="/dashboard" />
           ) : recordingList.rows.length === 0 ? (
-            <Empty icon={FileVideo} message={t("dash_no_recordings")} size="compact" className="border-dashed bg-transparent shadow-none"
+            <Empty icon={FileVideo} message={noneShared ? t(NONE_SHARED_KEY) : t("dash_no_recordings")} size="compact" className="border-dashed bg-transparent shadow-none"
               action={<Link href="/live" className="btn-secondary btn-sm"><Video className="h-3.5 w-3.5" />{t("qa_start_live")}</Link>}
             />
           ) : (

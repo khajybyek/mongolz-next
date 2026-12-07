@@ -23,6 +23,10 @@ const state: {
   storageBytes: Uint8Array | null;
   rec: { id: string; has_original: boolean } | null;
   camera: { id: string; enabled: boolean } | null;
+  /** RLS (default-deny) hides `camera` from the caller's own client; the service client still reads it. */
+  cameraHidden: boolean;
+  /** The caller's camera read fails outright. */
+  cameraLookupError: boolean;
   canSee: boolean | null;
   permError: boolean;
   grant: { id: string } | null;
@@ -39,6 +43,8 @@ const state: {
   storageBytes: null,
   rec: null,
   camera: null,
+  cameraHidden: false,
+  cameraLookupError: false,
   canSee: true,
   permError: false,
   grant: null,
@@ -100,9 +106,10 @@ jest.mock("@/lib/reveal-job-access", () => ({
 /**
  * One fake PostgREST client. Reads are driven by `state`; every insert into
  * audit_log is captured, and the throttle probe answers from `ledgerHits` so
- * the cross-instance suppression path can be exercised.
+ * the cross-instance suppression path can be exercised. `kind` separates the
+ * caller's RLS-scoped client from the service client for the camera read.
  */
-function fakeClient() {
+function fakeClient(kind: "user" | "service" = "service") {
   const table = (name: string) => {
     const rows = () => {
       switch (name) {
@@ -111,7 +118,7 @@ function fakeClient() {
         case "recordings":
           return state.rec;
         case "cameras":
-          return state.camera;
+          return kind === "user" && state.cameraHidden ? null : state.camera;
         case "camera_permissions":
           return state.grant;
         default:
@@ -153,7 +160,10 @@ function fakeClient() {
         ordered.order = () => ordered;
         return ordered;
       },
-      maybeSingle: async () => ({ data: rows(), error: null }),
+      maybeSingle: async () =>
+        name === "cameras" && kind === "user" && state.cameraLookupError
+          ? { data: null, error: { message: "offline" } }
+          : { data: rows(), error: null },
       single: async () => ({ data: rows(), error: null }),
       gte: async () => ({ count: state.ledgerHits, error: null }),
       insert: async (row: Record<string, unknown>) => {
@@ -187,8 +197,8 @@ function fakeClient() {
 }
 
 jest.mock("@/lib/supabase/server", () => ({
-  createServiceClient: () => fakeClient(),
-  createClient: async () => fakeClient(),
+  createServiceClient: () => fakeClient("service"),
+  createClient: async () => fakeClient("user"),
 }));
 
 import { READ_ACTIONS, resetAccessThrottle } from "@/lib/audit";
@@ -290,6 +300,8 @@ describe("read-access ledger", () => {
     state.storageBytes = cropJpeg;
     state.rec = { id: REC, has_original: true };
     state.camera = { id: CAM, enabled: true };
+    state.cameraHidden = false;
+    state.cameraLookupError = false;
     state.canSee = true;
     state.permError = false;
     state.grant = null;
@@ -429,15 +441,76 @@ describe("read-access ledger", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  it("refuses a viewer with no explicit grant even when no camera is restricted", async () => {
+  it("refuses a viewer with no explicit grant even if the helper and RLS were to let them through", async () => {
+    // Since 20261207100000 RLS hides an ungranted camera (next test). This one
+    // pins the defence in depth: a loosened helper is still not a grant.
     state.role = "viewer";
-    state.canSee = true; // user_can_see_camera says "unrestricted" — not a grant
+    state.canSee = true;
     state.grant = null;
     const res = await call.stream();
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ code: "camera_not_authorized" });
     expect(global.fetch).not.toHaveBeenCalled();
     expect(rows(READ_ACTIONS.STREAM_DENIED)).toHaveLength(1);
+  });
+
+  // ── default-deny camera visibility (migration 20261207100000) ───────
+  it("refuses a camera RLS hides from a viewer with camera_not_authorized, and files the refusal", async () => {
+    state.role = "viewer";
+    state.cameraHidden = true; // exists, but no camera_permissions row names this viewer
+    const res = await call.stream();
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "camera_not_authorized" });
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(rows(READ_ACTIONS.STREAM_VIEWED)).toHaveLength(0);
+    const denied = rows(READ_ACTIONS.STREAM_DENIED);
+    expect(denied).toHaveLength(1);
+    expect(String(denied[0].detail)).toBe(`camera=${CAM} · reason=camera_not_authorized`);
+  });
+
+  it("gives a non-admin the same refusal for an unknown camera, but writes no ledger row", async () => {
+    state.role = "viewer";
+    state.cameraHidden = true;
+    state.camera = null; // no such camera at all
+    const res = await call.stream("index3.ts");
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "camera_not_authorized" });
+    expect(audited).toHaveLength(0);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a plain 404 for an admin asking for a camera that does not exist", async () => {
+    state.role = "admin";
+    state.camera = null;
+    const res = await call.stream();
+    expect(res.status).toBe(404);
+    expect(audited).toHaveLength(0);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("answers a camera id that is not a uuid with 404, before any lookup or ledger row", async () => {
+    state.role = "viewer";
+    for (const id of ["not-a-camera", "..", "cam-1"]) {
+      const res = await call.stream("index.m3u8", id);
+      expect(res.status).toBe(404);
+    }
+    expect(audited).toHaveLength(0);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the camera read errors or the helper does not answer true", async () => {
+    state.role = "viewer";
+    state.grant = { id: "perm-1" };
+    state.cameraLookupError = true;
+    const broken = await call.stream();
+    expect(broken.status).toBe(403);
+    expect(await broken.json()).toMatchObject({ code: "permission_check_failed" });
+    state.cameraLookupError = false;
+    state.canSee = null;
+    const unsure = await call.stream("index1.ts");
+    expect(unsure.status).toBe(403);
+    expect(await unsure.json()).toMatchObject({ code: "camera_not_authorized" });
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   it("lets a viewer with an explicit camera_permissions row watch", async () => {

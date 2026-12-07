@@ -289,23 +289,25 @@ begin
     'amr',jsonb_build_array(jsonb_build_object('method','password')))::text, true);
   if private.mfa_ok() then raise exception 'mfa_ok accepted a password-only token because its session is bound'; end if;
 
-  -- Missing / malformed session_id claim: cannot determine -> fail open.
+  -- Missing / malformed session_id claim on an end-user token: nothing proves
+  -- a bound session -> refused. (Until 20261207110000 this failed open;
+  -- mfa_ok_fail_closed.test.sql covers the internal callers that still do.)
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',totp_admin,'role','authenticated',
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
-  if not private.mfa_ok() then raise exception 'mfa_ok refused a token without a session_id claim (must fail open)'; end if;
+  if private.mfa_ok() then raise exception 'mfa_ok accepted a token without a session_id claim (must fail closed)'; end if;
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',totp_admin,'role','authenticated','session_id','',
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
-  if not private.mfa_ok() then raise exception 'mfa_ok refused an empty session_id (must fail open)'; end if;
+  if private.mfa_ok() then raise exception 'mfa_ok accepted an empty session_id (must fail closed)'; end if;
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',totp_admin,'role','authenticated','session_id','not-a-uuid',
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
-  if not private.mfa_ok() then raise exception 'mfa_ok refused a malformed session_id (must fail open)'; end if;
+  if private.mfa_ok() then raise exception 'mfa_ok accepted a malformed session_id (must fail closed)'; end if;
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',totp_admin,'role','authenticated','session_id',42,
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
-  if not private.mfa_ok() then raise exception 'mfa_ok refused a numeric session_id (must fail open)'; end if;
+  if private.mfa_ok() then raise exception 'mfa_ok accepted a numeric session_id (must fail closed)'; end if;
 
   -- A profile without TOTP is untouched, bound or not.
   perform set_config('request.jwt.claims', jsonb_build_object(

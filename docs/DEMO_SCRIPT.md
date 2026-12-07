@@ -201,7 +201,10 @@ the wall, detection and alerts can all be shown from a room with no CCTV.
   focused on that camera (starting is always an explicit click).
 - **Viewers watch, admins drive:** a `viewer` account can open `/grid` and
   `/wall` read-only — layouts, focus, fullscreen — and sees whatever an
-  admin started; the Start / Stop controls are simply not there for them.
+  admin started on the cameras shared with it; the Start / Stop controls are
+  simply not there for them. Camera access is default-deny: grant each demo
+  camera to the viewer on `/cameras/<id>/permissions` first (TOTP step-up),
+  otherwise its pages say "No camera has been shared with you".
 - **Latency note:** the first HLS segment takes ~5–8 s to appear, then the
   picture runs ~6–10 s behind the source — normal for HLS, say so before
   pressing Start rather than after. ML must be reachable (`/api/uptime`

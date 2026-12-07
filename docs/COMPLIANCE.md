@@ -35,7 +35,7 @@ qualified DPO and conduct a full audit.
 | **Art. 17** Erasure | "Right to be forgotten" | `/privacy` self-service page + `/api/gdpr/delete` |
 | **Art. 20** Portability | Machine-readable export | `/api/gdpr/export` returns JSON; CSV available via `/api/audit/export` (admin) |
 | **Art. 22** Automated decisions | Human-in-the-loop on alerts | Every reveal is requested by a human with a written reason; a second admin approves it, except the super admin's own reveals (owner decision 2026-09-30, [ADR 0003 amendment](adr/0003-four-eyes-reveal-approval.md#amendment--2026-09-30-the-super-admin-reveals-without-a-second-admin)), which run at once, TOTP-verified, audited and notified to the other admins; no automated enforcement |
-| **Art. 25** Privacy by design | Encrypt-at-rest + mask-at-view pipeline (ADR 0010) | Originals AES-256-GCM encrypted; the blurred view is derived at request time and never persisted in Storage; face crops sealed per face (ADR 0009). Encryption is **server-side**, not end-to-end — the ML service holds the key. Live frames are masked by the same detector-based masker since 2026-09-20 (see §3 caveat). Privacy settings can only tighten: a schedule can turn identification off but can never un-mask video (ADR 0012) |
+| **Art. 25** Privacy by design | Encrypt-at-rest + mask-at-view pipeline (ADR 0010) | Originals AES-256-GCM encrypted; the blurred view is derived at request time and never persisted in Storage; face crops sealed per face (ADR 0009). Encryption is **server-side**, not end-to-end — the ML service holds the key. Live frames are masked by the same detector-based masker since 2026-09-20 (see §3 caveat). Privacy settings can only tighten: a schedule can turn identification off but can never un-mask video (ADR 0012). Camera access is default-deny for non-admins: a viewer sees only cameras an admin has granted them on `/cameras/<id>/permissions` (migration `20261207100000`) |
 | **Art. 30** Records of processing | This document + `audit_log` | Maintained. `audit_log` covers privileged changes, auth events and the personal-data read paths — **not** page views or direct PostgREST reads; see "Audit-log coverage" in §3 |
 | **Art. 32** Security of processing | RLS, AES-256, TOTP (enforced at the data tier as well as in the app — see "Second factor at the data tier" in §3), audit hash-chain | See [SECURITY.md](../SECURITY.md) + CLAUDE.md `Security Features` |
 | **Art. 33/34** Breach notification | 72-hour rule | Process documented in [docs/BREAK_GLASS.md](BREAK_GLASS.md). 3rd-party SIEM not yet integrated |
@@ -81,6 +81,8 @@ Two properties of that ledger an auditor should be told before they infer more t
 
 It does **not** record: page views and the queries that render them, dashboard and analytics aggregates, or any read a signed-in browser makes directly against PostgREST with its own token — RLS still limits *which* rows such a read returns, but the read itself leaves no ledger entry. "Every privileged access is recorded" is therefore an over-claim; the accurate claim is "every privileged change, every login, and every personal-data read path in the application is recorded".
 
+**Integrity of the ledger — say this precisely.** Each row is SHA-256-chained to the previous one and the chain head is anchored outside the database once a day (RFC 3161 timestamp + GitHub issue). Rows written since 2026-12-07 (migration `20261207120000`, `hash_version = 2`) are hashed over length-prefixed fields that cover every column, so changing any field of such a row — including who it is attributed to, the client IP or the object it names — breaks the chain or the anchor. Rows written before that date keep the original (version 1) formula, which does not cover the IP address or the row id and can be re-attributed by moving a `|` between the detail, user and e-mail fields without changing the hash; history is not re-hashed. Only the server (service role) can write rows: browser sessions hold no write privilege on `audit_log`. The accurate claim is "tamper-evident against database-level edits for rows since 2026-12-07; for older rows, against edits to the action, detail text, user and timestamp, except field-boundary shifts".
+
 **Second factor at the data tier.** Until 2026-09-08 the second factor was an
 application control only: the Supabase REST endpoint is on the public internet,
 the anon key ships in every browser bundle, and the RLS policies asked nothing
@@ -103,13 +105,20 @@ refuses a TOTP account's session it did not record — so a session obtained
 from a magic-link or recovery e-mail (someone controlling the admin's
 mailbox) reaches no personal data either.
 
-State the limits with the control: it is **fail-open** where it cannot tell
-(a token with no readable `amr` or `session_id` claim is allowed, so that a change in the auth
-provider cannot lock the operator out), `profiles` and the tables read during
-login are deliberately not gated, `service_role` still bypasses RLS entirely,
-and a session that has already passed TOTP remains a bearer token — this closes
-the password-only path, not token theft. It also does not make direct PostgREST
-reads *auditable*; it only bounds who can make them.
+State the limits with the control: since 2026-12-07 it **fails closed** for
+end-user requests — a user token whose claims or `sub` cannot be read, or, for
+an account with TOTP, whose `amr` or `session_id` cannot be read, is refused;
+a lookup that fails refuses the request; settings that cannot be read count as
+"enforce" (before that date all of these were allowed). Accounts without TOTP
+(viewer, auditor) still pass on their profile. The price is a lock-out risk
+for TOTP admins if the auth provider ever stops emitting those claims; the
+remedy is a kill switch that needs no deploy (`docs/RUNBOOK.md` §2.4). Server
+roles (`service_role`, `postgres`, cron) keep the previous behaviour.
+`profiles` and the tables read during login are deliberately not gated,
+`service_role` still bypasses RLS entirely, and a session that has already
+passed TOTP remains a bearer token — this closes the password-only path, not
+token theft. It also does not make direct PostgREST reads *auditable*; it only
+bounds who can make them.
 
 **Privacy schedules: purpose limitation by time.** Until 2026-09-28 the
 per-camera schedule at `/cameras/<id>/schedule` was a preview. It was stored in
@@ -197,7 +206,7 @@ State the limits with the control:
 - Browser uploads without a camera are always `standard`. The `/live` device and
   phone previews are not affected.
 
-**Live-stream caveat.** Since commit `1ff609b` (deployed 2026-09-20) every ML-captured live frame passes through the same `FaceMasker` as the playback view before it is written to HLS, so `/grid`, `/wall` and the `/live` CCTV tab show masked faces — for admins too. The masker is detection-based and best-effort: a face that healthy detectors miss may still be visible. Live capture now uses strict masking: if either detector is unavailable, the whole HLS frame is black until detection recovers. If masking throws unexpectedly, the capture loop stops and the supervisor restarts it; no unmasked frame is written in its place. The `/live` device and phone tabs are local browser previews that never reach the ML service and are **not** masked. The complete unmasked video is kept as an encrypted original, reachable through the audited reveal path; the live feed can still show a missed face. The access controls below stay as defence in depth against missed detections. Access to that feed is authenticated, recorded (`STREAM_VIEWED`, and `STREAM_DENIED` for refusals) and authorised per camera: the camera must be `enabled`, an admin always passes, and every other role needs an explicit `camera_permissions` row for that camera. `private.user_can_see_camera()` remains default-allow and is kept only as defence-in-depth mirroring RLS; the stricter rule is enforced in `app/api/ml/stream/[cameraId]/[segment]/route.ts`. Refusals return 403 with a machine-readable `code` (`camera_disabled`, `camera_not_authorized`, `permission_check_failed`) and are recorded as `STREAM_DENIED`. `camera_permissions` holds no rows in production, so at the time of writing no non-admin account can watch live video at all.
+**Live-stream caveat.** Since commit `1ff609b` (deployed 2026-09-20) every ML-captured live frame passes through the same `FaceMasker` as the playback view before it is written to HLS, so `/grid`, `/wall` and the `/live` CCTV tab show masked faces — for admins too. The masker is detection-based and best-effort: a face that healthy detectors miss may still be visible. Live capture now uses strict masking: if either detector is unavailable, the whole HLS frame is black until detection recovers. If masking throws unexpectedly, the capture loop stops and the supervisor restarts it; no unmasked frame is written in its place. The `/live` device and phone tabs are local browser previews that never reach the ML service and are **not** masked. The complete unmasked video is kept as an encrypted original, reachable through the audited reveal path; the live feed can still show a missed face. The access controls below stay as defence in depth against missed detections. Access to that feed is authenticated, recorded (`STREAM_VIEWED`, and `STREAM_DENIED` for refusals) and authorised per camera: the camera must be `enabled`, an admin always passes, and every other role needs an explicit `camera_permissions` row for that camera, enforced in `app/api/ml/stream/[cameraId]/[segment]/route.ts`. Since migration `20261207100000` `private.user_can_see_camera()` applies the same default-deny rule to everything else a viewer can read about a camera — the camera row, its recordings and their storage objects, privacy spans, schedule windows and `camera_health()` — so a camera with no rows is admin-only everywhere (before, it was visible to every operator outside the live feed). Refusals return 403 with a machine-readable `code` (`camera_disabled`, `camera_not_authorized`, `permission_check_failed`) and are recorded as `STREAM_DENIED`. `camera_permissions` holds no rows in production, so at the time of writing no non-admin account can see any camera, live or recorded (a viewer still sees their own browser uploads); an admin grants access per camera on `/cameras/<id>/permissions` (TOTP step-up).
 
 ---
 
@@ -236,10 +245,12 @@ These are knowingly deferred — they would block a real production launch but a
   `us-west2` to `asia-southeast1` with deployment `d97c4507` (2026-09-20,
   verified 2026-09-23); the SG → US hop no longer exists — see §2 Art. 44 and §4
 - [x] **Per-camera authorisation for the live feed** — enforced in the stream
-  route since 2026-09-08 (admin, or an explicit `camera_permissions` row).
-  Remaining work is operational: populate grants for the accounts that need
-  live video. Live frames are masked since 2026-09-20; the grant remains the
-  control for faces the detector misses
+  route since 2026-09-08 (admin, or an explicit `camera_permissions` row), and
+  for lists, health and recordings since migration `20261207100000`
+  (default-deny). Remaining work is operational: populate grants on
+  `/cameras/<id>/permissions` for the accounts that need a camera. Live frames
+  are masked since 2026-09-20; the grant remains the control for faces the
+  detector misses
 - [x] **Make the masking schedule real** (audit §6.4) — enforced since
   2026-09-28 as tightening-only privacy schedules (ADR 0012); `cameras.mask_default`
   was replaced by `cameras.privacy_default`

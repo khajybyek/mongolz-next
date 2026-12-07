@@ -27,6 +27,7 @@
 
 import { createServiceClient } from "@/lib/supabase/server";
 import { log } from "@/lib/log";
+import type { TablesInsert } from "@/lib/database.generated";
 
 /**
  * Actions this module writes. One source of truth so routes, the /audit page
@@ -56,19 +57,19 @@ export const READ_ACTIONS = {
 export type ReadAction = (typeof READ_ACTIONS)[keyof typeof READ_ACTIONS];
 
 /**
- * The 4-eyes reveal ledger (migration 20261206120000).
+ * The 4-eyes reveal ledger (migrations 20261206120000, 20261207120000).
  *
  * claim_reveal_job() runs a 4-eyes job only while BOTH a REVEAL_REQUEST row by
- * the requester and a REVEAL_APPROVE row by the approver exist whose detail
- * starts with `job <job id> ` (see revealLedgerDetail). The web therefore
+ * the requester and a REVEAL_APPROVE row by the approver exist whose
+ * `subject_id` is the job id (auditRow({ subjectId })). The web therefore
  * writes each row BEFORE the state change it records — the request before the
  * job row is inserted, the approval before the compare-and-set to queued — and
  * refuses the action when the ledger write fails: the durable ML worker claims
  * a queued row within seconds, so a ledger row written afterwards could arrive
  * after the decrypt, or never.
  *
- * When the state change then does not happen, a *_ABORTED row with the same
- * `job <id> ` prefix corrects the ledger. Names are append-only.
+ * When the state change then does not happen, a *_ABORTED row about the same
+ * job (same subject_id) corrects the ledger. Names are append-only.
  */
 export const REVEAL_LEDGER_ACTIONS = {
   /** A reveal was requested (pending_approval, or self-approved by the super admin). */
@@ -82,12 +83,61 @@ export const REVEAL_LEDGER_ACTIONS = {
 } as const;
 
 /**
- * Detail of a reveal ledger row. The `job <id> ` prefix is load-bearing:
- * claim_reveal_job() matches it with starts_with(detail, 'job ' || id || ' ').
- * Change it and every 4-eyes job stays queued forever.
+ * Human-readable detail of a reveal ledger row: `job <id> · <rest>`, so the
+ * /audit page and its text search show which job a row is about.
+ *
+ * Not load-bearing since 20261207120000: claim_reveal_job() matches ledger
+ * rows by `audit_log.subject_id`, never by this text (20261206120000 matched
+ * starts_with(detail, 'job <id> '), so rewording this string stranded every
+ * new job). A ledger row must therefore ALSO carry the job id as its subject
+ * — see auditRow.
  */
 export function revealLedgerDetail(jobId: string, rest: string): string {
   return `job ${jobId} · ${rest}`;
+}
+
+/** One audit_log row as a server-side writer (service role) inserts it. */
+export interface AuditRowInput {
+  action: string;
+  detail: string;
+  userId?: string | null;
+  userEmail?: string | null;
+  /** Client address. `audit_log.ip` is inet: pass a literal address or nothing. */
+  ip?: string | null;
+  /**
+   * The object the row is about — `audit_log.subject_id` (uuid,
+   * 20261207120000). Reveal ledger rows (REVEAL_LEDGER_ACTIONS,
+   * REVEAL_SUPER_ADMIN_SELF_APPROVED and their *_ABORTED / *_DEFERRED
+   * follow-ups) carry the reveal job id; claim_reveal_job() matches it.
+   */
+  subjectId?: string | null;
+}
+
+/**
+ * Build one audit_log insert.
+ *
+ * `ip` and `subject_id` are sent ONLY when a value is given. For
+ * `subject_id` that is the deploy-window rule of migration 20261207120000:
+ * when this web build is live before the migration has added the column,
+ * PostgREST refuses every insert that names it (PGRST204). A row without a
+ * subject — a login, a step-up, every other audit write — must not name the
+ * column, so it keeps working; only reveal ledger rows fail, and their
+ * callers refuse the reveal (AUDIT_UNAVAILABLE) rather than create a job the
+ * new claim could never run.
+ *
+ * The hash columns (prev_hash, row_hash, hash_version) are never sent: the
+ * chain trigger computes them, and a service-role insert that supplied them
+ * would be overwritten anyway.
+ */
+export function auditRow(input: AuditRowInput): TablesInsert<"audit_log"> {
+  return {
+    action: input.action,
+    detail: input.detail,
+    user_id: input.userId ?? null,
+    user_email: input.userEmail ?? null,
+    ...(input.ip ? { ip: input.ip } : {}),
+    ...(input.subjectId ? { subject_id: input.subjectId } : {}),
+  };
 }
 
 /** Every read action, for the /audit page and tests. */
@@ -231,13 +281,11 @@ export async function recordAccess(entry: AccessEntry): Promise<void> {
     }
 
     const ip = await clientIp(entry.request);
-    const res = await svc.from("audit_log").insert({
-      action: entry.action,
-      detail,
-      user_id: entry.userId ?? null,
-      user_email: entry.userEmail ?? null,
-      ...(ip ? { ip } : {}),
-    });
+    // Read rows name the object in `detail` and never carry a subject_id, so
+    // they keep working while the column does not exist yet (see auditRow).
+    const res = await svc.from("audit_log").insert(
+      auditRow({ action: entry.action, detail, userId: entry.userId, userEmail: entry.userEmail, ip }),
+    );
     if (res?.error) {
       // Do not remember a failed write — the next read should try again.
       log.warn("audit: read-access row rejected", {

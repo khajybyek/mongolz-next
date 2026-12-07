@@ -20,7 +20,7 @@ import {
 import type { RevealMethod } from "@/lib/database.types";
 import type { TablesInsert } from "@/lib/database.generated";
 import { readRevealAuthority } from "@/lib/reveal-authority";
-import { REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
+import { auditRow, REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
 
 export async function POST(request: NextRequest) {
   const auth = await requireAdminApi();
@@ -255,9 +255,9 @@ export async function POST(request: NextRequest) {
   // row, so this gate is enforced at three layers.
   // The ledger comes FIRST on both paths: claim_reveal_job() (20261206120000)
   // runs a 4-eyes job only while the requester's REVEAL_REQUEST row and the
-  // approver's REVEAL_APPROVE row — both `job <id> ` — exist, so the
-  // REVEAL_REQUEST row is committed before the job row and an audit outage
-  // creates nothing.
+  // approver's REVEAL_APPROVE row — both with subject_id = the job id
+  // (20261207120000) — exist, so the REVEAL_REQUEST row is committed before
+  // the job row and an audit outage creates nothing.
   // Super admin (selfApprove): startSelfApproved() below writes the ledger,
   // then creates the row queued and approved by the requester
   // (approval_required = false). The guard trigger refuses such a row for
@@ -305,22 +305,23 @@ export async function POST(request: NextRequest) {
         approved_email: ctx.user.email,
         approved_at: new Date().toISOString(),
       },
-      // `job <id> ` prefix: if the database refuses the self-approved row the
-      // request is filed for 4-eyes approval, and this row is then the
-      // REVEAL_REQUEST the claim requires.
+      // Written with subject_id = the job: if the database refuses the
+      // self-approved row the request is filed for 4-eyes approval, and this
+      // row is then the REVEAL_REQUEST the claim requires.
       requestDetail: revealLedgerDetail(newJobId, `${detail} · super admin — runs without second-admin approval`),
       ledgerDetail: selfApprovalAuditDetail({ jobId: newJobId, recordingId: recording_id, method, reasonLength: reason.length }),
     });
     if (outcome !== "refused") return outcome;
     selfRefused = true;
   } else {
-    // 2. Ledger FIRST: the REVEAL_REQUEST row (named by the pre-generated job
-    // id) is committed before the job row exists. If it cannot be written,
-    // nothing is created. (On the self-refused path above, startSelfApproved
-    // already wrote it with the same `job <id> ` prefix.)
+    // 2. Ledger FIRST: the REVEAL_REQUEST row (subject_id = the pre-generated
+    // job id) is committed before the job row exists. If it cannot be
+    // written — including while the web runs ahead of migration
+    // 20261207120000 and the column does not exist yet — nothing is created.
+    // (On the self-refused path above, startSelfApproved already wrote it.)
     const { error: auditErr } = await svc
       .from("audit_log")
-      .insert(auditRow(actor, REVEAL_LEDGER_ACTIONS.REQUEST, revealLedgerDetail(newJobId, `${detail} · awaiting 4-eyes approval`)));
+      .insert(jobRow(actor, newJobId, REVEAL_LEDGER_ACTIONS.REQUEST, revealLedgerDetail(newJobId, `${detail} · awaiting 4-eyes approval`)));
     if (auditErr) {
       console.error("[reveal/start] request audit insert:", auditErr.message);
       return NextResponse.json(
@@ -340,14 +341,14 @@ export async function POST(request: NextRequest) {
   if (selfRefused) {
     // Correct the ledger: the REVEAL_REQUEST row written above announced a
     // reveal without second-admin approval. One request, one REVEAL_REQUEST.
-    await writeAudit(svc, auditRow(actor, SELF_APPROVAL_ABORTED_AUDIT_ACTION, job && !jobErr
+    await writeAudit(svc, jobRow(actor, newJobId, SELF_APPROVAL_ABORTED_AUDIT_ACTION, job && !jobErr
       ? `job ${newJobId} · refused by the database (kill switch off, or not the super admin) · filed for 4-eyes approval instead`
       : `job ${newJobId} · refused by the database; the 4-eyes request could not be created either`));
   } else if (jobErr || !job) {
     // Correct the ledger: the REVEAL_REQUEST row above names a job that was
     // not created. Without a SQLSTATE the insert may still have committed;
     // such a row waits for approval like any other and cannot run without it.
-    await writeAudit(svc, auditRow(actor, REVEAL_LEDGER_ACTIONS.REQUEST_ABORTED, isDatabaseVerdict(jobErr)
+    await writeAudit(svc, jobRow(actor, newJobId, REVEAL_LEDGER_ACTIONS.REQUEST_ABORTED, isDatabaseVerdict(jobErr)
       ? revealLedgerDetail(newJobId, `not created (${jobErr?.code}) · nothing to approve`)
       : revealLedgerDetail(newJobId, "creation unconfirmed · if the row exists it stays pending approval")));
   }
@@ -379,8 +380,17 @@ export async function POST(request: NextRequest) {
 type ServiceClient = ReturnType<typeof createServiceClient>;
 type Actor = { id: string; email: string | null | undefined };
 
-function auditRow(actor: Actor, action: string, detail: string): TablesInsert<"audit_log"> {
-  return { action, detail, user_id: actor.id, user_email: actor.email };
+/**
+ * A ledger row about this reveal job. Every row this route writes names the
+ * job in `subject_id` — claim_reveal_job() matches REVEAL_REQUEST and
+ * REVEAL_SUPER_ADMIN_SELF_APPROVED rows by it (20261207120000) — and the
+ * correcting *_ABORTED / REVEAL_APPROVE_DEFERRED rows keep the same subject,
+ * so one indexed lookup lists everything recorded about a job. They are only
+ * reached after a subject-carrying row was accepted, so they never add a
+ * failure mode of their own.
+ */
+function jobRow(actor: Actor, jobId: string, action: string, detail: string): TablesInsert<"audit_log"> {
+  return auditRow({ action, detail, userId: actor.id, userEmail: actor.email, subjectId: jobId });
 }
 
 /** A ledger row whose failure must not change the answer; logged, never thrown. */
@@ -399,7 +409,7 @@ type SelfApprovedStart = {
   jobId: string;
   /** The job row: queued, approval_required = false, approved by the requester. */
   row: TablesInsert<"reveal_jobs">;
-  /** Detail of the REVEAL_REQUEST ledger row (revealLedgerDetail: starts with `job <id> `). */
+  /** Detail of the REVEAL_REQUEST ledger row (revealLedgerDetail); the row's subject_id is jobId. */
   requestDetail: string;
   /** Detail of the REVEAL_SUPER_ADMIN_SELF_APPROVED row (selfApprovalAuditDetail). */
   ledgerDetail: string;
@@ -412,9 +422,10 @@ type SelfApprovedStart = {
  * off, or the flag moved, after the verdict was read — so the caller files
  * the request for 4-eyes approval instead.
  *
- * The ledger comes FIRST. Both audit rows name the pre-generated job id and
- * are committed before the job row exists, and claim_reveal_job() refuses a
- * self-approved job whose REVEAL_SUPER_ADMIN_SELF_APPROVED row is missing.
+ * The ledger comes FIRST. Both audit rows name the pre-generated job id (in
+ * subject_id) and are committed before the job row exists, and
+ * claim_reveal_job() refuses a self-approved job whose
+ * REVEAL_SUPER_ADMIN_SELF_APPROVED row (subject_id = the job) is missing.
  * The durable ML worker claims any queued row within seconds, without waiting
  * for this route, so a job inserted before its ledger rows could decrypt
  * unrecorded; in this order an audit outage leaves nothing it could run. The
@@ -426,8 +437,8 @@ async function startSelfApproved(s: SelfApprovedStart): Promise<NextResponse | "
   // insert statement (both or neither). The reason text stays in
   // reveal_jobs; the ledger carries only its length.
   const { error: auditErr } = await s.svc.from("audit_log").insert([
-    auditRow(s.actor, REVEAL_LEDGER_ACTIONS.REQUEST, s.requestDetail),
-    auditRow(s.actor, SELF_APPROVED_AUDIT_ACTION, s.ledgerDetail),
+    jobRow(s.actor, s.jobId, REVEAL_LEDGER_ACTIONS.REQUEST, s.requestDetail),
+    jobRow(s.actor, s.jobId, SELF_APPROVED_AUDIT_ACTION, s.ledgerDetail),
   ]);
   if (auditErr) {
     console.error("[reveal/start] self-approval audit insert:", auditErr.message);
@@ -465,7 +476,7 @@ async function startSelfApproved(s: SelfApprovedStart): Promise<NextResponse | "
       .eq("id", job.id)
       .eq("status", "queued");
     await s.svc.from("audit_log").insert(
-      auditRow(s.actor, "REVEAL_APPROVE_DEFERRED", `job ${job.id} self-approved (super admin) but ML trigger failed: ${msg}`),
+      jobRow(s.actor, s.jobId, "REVEAL_APPROVE_DEFERRED", `job ${job.id} self-approved (super admin) but ML trigger failed: ${msg}`),
     );
   }
 
@@ -502,7 +513,7 @@ async function abandonSelfApprovedJob(
     NextResponse.json({ error: "could not create reveal job", code: "START_FAILED" }, { status: 500 });
 
   if (isDatabaseVerdict(jobErr)) {
-    await writeAudit(s.svc, auditRow(s.actor, SELF_APPROVAL_ABORTED_AUDIT_ACTION,
+    await writeAudit(s.svc, jobRow(s.actor, s.jobId, SELF_APPROVAL_ABORTED_AUDIT_ACTION,
       `job ${s.jobId} · not created (${jobErr?.code}) · nothing ran`));
     return failed();
   }
@@ -527,13 +538,13 @@ async function abandonSelfApprovedJob(
   }
 
   if (cancelled) {
-    await writeAudit(s.svc, auditRow(s.actor, SELF_APPROVAL_ABORTED_AUDIT_ACTION,
+    await writeAudit(s.svc, jobRow(s.actor, s.jobId, SELF_APPROVAL_ABORTED_AUDIT_ACTION,
       `job ${s.jobId} · creation unconfirmed · cancelled while still queued · nothing ran`));
     return failed();
   }
 
   announceSelfApproved(s, " · creation unconfirmed — it may run; check /jobs");
-  await writeAudit(s.svc, auditRow(s.actor, SELF_APPROVAL_ABORTED_AUDIT_ACTION,
+  await writeAudit(s.svc, jobRow(s.actor, s.jobId, SELF_APPROVAL_ABORTED_AUDIT_ACTION,
     `job ${s.jobId} · creation unconfirmed · ${cancelNote} · it may run; the other admins were notified`));
   return NextResponse.json(
     {

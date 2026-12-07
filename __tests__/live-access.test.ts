@@ -1,9 +1,10 @@
 /**
  * lib/live-access.ts — the page-side mirror of the stream gateway's live rule
- * (app/api/ml/stream/[cameraId]/[segment]/route.ts). Lists / health /
- * playback are default-allow; live video needs admin or a camera_permissions
- * row. Pages lock tiles up front with computeLiveAllowed / loadLiveAllowed,
- * map runtime 403 codes to a reason, and /cameras summarises grants.
+ * (app/api/ml/stream/[cameraId]/[segment]/route.ts). Live video needs admin
+ * or a camera_permissions row — the same default-deny rule lists / health /
+ * playback follow since migration 20261207100000. Pages lock tiles up front
+ * with computeLiveAllowed / loadLiveAllowed, map runtime 403 codes to a
+ * reason, and /cameras summarises grants.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -408,8 +409,8 @@ describe("summarizeLiveGrants (admin /cameras)", () => {
   });
 });
 
-describe("restrictedCameraIds (the list level)", () => {
-  it("marks every camera with any row — an auditor's row restricts lists even though it grants no live video", () => {
+describe("restrictedCameraIds (picks the admins-only tooltip)", () => {
+  it("marks every camera with any row — including an auditor's, which grants nothing", () => {
     const rows = [
       { camera_id: CAM_A, user_id: "aud" },
       { camera_id: CAM_B, user_id: "v1" },
@@ -431,7 +432,7 @@ describe("restrictedCameraIds (the list level)", () => {
 describe("liveAccessSummary", () => {
   const en = (key: TranslationKey) => translate(key, "en");
 
-  it("says admins only when the camera has no rows at all — and that lists stay open to every operator", () => {
+  it("says admins only when the camera has no rows at all — and that nobody else sees it anywhere (default-deny)", () => {
     const s = liveAccessSummary(0, false, en);
     expect(s).toEqual({
       label: "Live: admins only",
@@ -439,19 +440,30 @@ describe("liveAccessSummary", () => {
       adminsOnly: true,
       state: "admins_only",
     });
-    expect(s.title).toContain("stay visible to every operator");
+    expect(s.title).toContain("only admins can see it");
+    expect(s.title).toMatch(/recordings and health/);
   });
 
-  it("does not claim lists stay open when rows exist but none grants live video (e.g. an auditor's)", () => {
+  it("explains rows that name no viewer (e.g. an auditor's) separately — they grant nothing", () => {
     const s = liveAccessSummary(0, true, en);
     expect(s.label).toBe("Live: admins only");
     expect(s.adminsOnly).toBe(true);
     expect(s.title).toBe(translate("cam_live_admins_only_restricted_tip", "en"));
-    expect(s.title).not.toContain("every operator");
+    expect(s.title).toContain("none of the users listed for it is a viewer");
     for (const lang of ["mn", "en", "kr"] as Lang[]) {
       expect(liveAccessSummary(0, true, (k) => translate(k, lang)).title).not.toBe(
         liveAccessSummary(0, false, (k) => translate(k, lang)).title,
       );
+    }
+  });
+
+  it("never tells an admin that an ungranted camera is open to every operator any more", () => {
+    for (const lang of ["mn", "en", "kr"] as Lang[]) {
+      for (const restricted of [false, true]) {
+        expect(liveAccessSummary(0, restricted, (k) => translate(k, lang)).title).not.toMatch(
+          /every operator|бүх оператор|모든 운영자/,
+        );
+      }
     }
   });
 

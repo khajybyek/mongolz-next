@@ -61,6 +61,11 @@ const sections = [
           "RLS on all 23 public tables (46 policies over 22 of them; retention_deletion_queue is policy-less = service-role only). Roles: admin / viewer / auditor, plus the DB-locked super-admin flag and reveal_level 0–99 (ADR 0009)",
       },
       {
+        label: "Camera visibility",
+        value:
+          "Default-deny (migration 20261207100000, private.user_can_see_camera): admins see every camera; a viewer sees a camera — list entry, camera_health, recordings and their storage objects, privacy spans, schedule windows and live video — only with a camera_permissions row naming them (view and operate grant the same); a row for another user grants nothing; auditors see no camera. A recording without a camera (browser upload, deleted camera) is visible to admins and to the uploader recorded in upload_jobs. Grant per camera on /cameras/<id>/permissions (TOTP step-up); a viewer with nothing shared is told to ask an admin",
+      },
+      {
         label: "Encryption",
         value:
           "AES-256-GCM per recording (HKDF-derived keys), server-side at rest — the ML service holds the master key and decrypts to render. Not end-to-end",
@@ -75,7 +80,7 @@ const sections = [
       {
         label: "Reveal approval",
         value:
-          "4-eyes (ADR 0003): a reveal runs only after a second admin approves it on /reveal-approvals — enforced by the web, a CHECK constraint and claim_reveal_job(), which also requires the requester's REVEAL_REQUEST and the approver's REVEAL_APPROVE audit rows (written before the job is created / queued; 20261206120000). Face thumbnails everywhere are pixelated on the server; the unmasked face is only in an approved reveal's output. Exception (owner decision 2026-09-30, ADR 0003 amendment; switched off by default since 20261206120000): when armed, the super admin's own reveal runs at once, with a TOTP step-up (a password is refused), audit rows REVEAL_REQUEST + REVEAL_SUPER_ADMIN_SELF_APPROVED written before the job exists and a real-time push + Telegram notice to the other admins; a DB trigger refuses such a job for anyone else and the claim re-checks super admin + kill switch (private.security_settings.super_admin_self_reveal) and the audit row at run time",
+          "4-eyes (ADR 0003): a reveal runs only after a second admin approves it on /reveal-approvals — enforced by the web, a CHECK constraint and claim_reveal_job(), which also requires the requester's REVEAL_REQUEST and the approver's REVEAL_APPROVE audit rows, matched by audit_log.subject_id = the job (written before the job is created / queued; 20261206120000, 20261207120000). Face thumbnails everywhere are pixelated on the server; the unmasked face is only in an approved reveal's output. Exception (owner decision 2026-09-30, ADR 0003 amendment; switched off by default since 20261206120000): when armed, the super admin's own reveal runs at once, with a TOTP step-up (a password is refused), audit rows REVEAL_REQUEST + REVEAL_SUPER_ADMIN_SELF_APPROVED written before the job exists and a real-time push + Telegram notice to the other admins; a DB trigger refuses such a job for anyone else and the claim re-checks super admin + kill switch (private.security_settings.super_admin_self_reveal) and the audit row at run time",
       },
       { label: "Rate limiting", value: "5 step-up attempts/min, 5 TOTP login failures/15 min, 20 reveals/hour (audit_log based)" },
       { label: "Headers", value: "CSP nonce, HSTS, X-Frame-Options DENY, CORP" },
@@ -119,7 +124,7 @@ const sections = [
       { label: "alerts", value: "Suspect match events + workflow state (new/acknowledged/closed)" },
       { label: "recordings", value: "Encrypted MP4 metadata + blur_strategy (baked | on_demand)" },
       { label: "reveal_jobs", value: "Selective reveal queue with 4-eyes approval columns (approval_required = false marks the super admin's own reveal)" },
-      { label: "audit_log", value: "Hash-chain append-only audit trail (UPDATE/DELETE rejected by trigger)" },
+      { label: "audit_log", value: "Hash-chain append-only audit trail (UPDATE/DELETE rejected by trigger; rows since 20261207120000 hashed with an unambiguous length-prefixed encoding, hash_version 2)" },
       { label: "clusters", value: "Face clustering results" },
     ],
   },
@@ -174,7 +179,7 @@ const sections = [
       {
         label: "Access",
         value:
-          "Authenticated session, an enabled camera, and admin or an explicit camera_permissions grant on the playlist and every segment; each view writes STREAM_VIEWED and each refusal STREAM_DENIED. Grant access per camera on /cameras/<id>/permissions. Stricter than lists, camera health and playback, which stay default-allow: a camera with no grants is listed to every operator but its live video is admin-only — /cameras shows \"Live: admins only\" and viewers see a locked tile on /grid, /wall and /live instead of a stream error",
+          "Authenticated session, an enabled camera, and admin or an explicit camera_permissions grant on the playlist and every segment; each view writes STREAM_VIEWED and each refusal STREAM_DENIED (a camera hidden from the caller answers 403 camera_not_authorized, recorded only when the camera exists). Grant access per camera on /cameras/<id>/permissions. The same rule as lists, camera health and playback (default-deny): a camera with no grants is admin-only everywhere — /cameras shows \"Live: admins only\", and a tile whose grant could not be read stays locked on /grid, /wall and /live instead of failing with a stream error",
       },
       { label: "Grid view", value: "/grid — auto / 1 / 2×2 / 3×3 / 4×4 with paging (2 columns on phones)" },
     ],
