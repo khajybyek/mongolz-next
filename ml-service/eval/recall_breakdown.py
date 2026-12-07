@@ -22,6 +22,7 @@ import json
 import math
 import re
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,19 @@ Z95 = 1.959963984540054
 # side, and FaceEngine.detect_all / detect_boxes drop boxes under 20 px in
 # that image: smaller faces can only be masked by Haar (or a neighbour's mask).
 INSIGHT_MAX_SIDE, INSIGHT_MIN_BOX = 640, 20
+# How much of an exposed face the mask footprint still covered.
+COVERAGE_PROFILE = ("unmasked (coverage 0)", "coverage <0.5", "coverage 0.5-<min",
+                    "covered, too few pixels changed")
+
+
+def coverage_class(coverage: float, min_coverage: float) -> str:
+    if coverage <= 0.0:
+        return COVERAGE_PROFILE[0]
+    if coverage < min(0.5, min_coverage):
+        return COVERAGE_PROFILE[1]
+    if coverage < min_coverage:
+        return COVERAGE_PROFILE[2]
+    return COVERAGE_PROFILE[3]
 
 
 def wilson(k: int, n: int, z: float = Z95) -> tuple[float, float] | None:
@@ -119,12 +133,14 @@ def wider_breakdown(report: dict, sidecar: dict, reps: int, seed: int) -> dict:
         k_img = np.zeros(n_images, np.int64)
         n_img = np.zeros(n_images, np.int64)
         placement = application = 0
+        profile = dict.fromkeys(COVERAGE_PROFILE, 0)
         for img_index, face, miss in rows:
             if not predicate(face):
                 continue
             n_img[img_index] += 1
             if miss is not None:
                 k_img[img_index] += 1
+                profile[coverage_class(miss["coverage"], thresholds["min_coverage"])] += 1
                 if miss["coverage"] < thresholds["min_coverage"]:
                     placement += 1
                 else:
@@ -133,6 +149,10 @@ def wider_breakdown(report: dict, sidecar: dict, reps: int, seed: int) -> dict:
         out["exposure_cluster_bootstrap95"] = cluster_bootstrap(k_img, n_img, reps, rng)
         out["placement_failures"] = placement
         out["application_only_failures"] = application
+        out["exposed_by_coverage"] = profile
+        # Image level: of the photos holding at least one face of this group,
+        # how many show at least one of them exposed.
+        out["images"] = rate(int(((k_img > 0) & (n_img > 0)).sum()), int((n_img > 0).sum()))
         return out
 
     # WIDER's flags are correlated with size (small faces are mostly marked
@@ -161,7 +181,7 @@ def wider_breakdown(report: dict, sidecar: dict, reps: int, seed: int) -> dict:
             "above floor, all": group(lambda f: f[col["below_floor"]] == 0),
         },
         "by_height_fine": {f"{lo}-{hi}": rate(*_count_height(rows, col, lo, hi))
-                           for lo, hi in zip(FINE_EDGES, FINE_EDGES[1:])},
+                           for lo, hi in pairwise(FINE_EDGES)},
         "by_flag": {flag: {names[v]: group(lambda f, flag=flag, v=v: f[col[flag]] == v)
                            for v in names}
                     for flag, names in FLAG_VALUES.items()},
@@ -284,8 +304,8 @@ def plot(summary: dict, path: Path) -> None:
                 if not wider:
                     continue
                 fine = wider["by_height_fine"]
-                xs = [math.sqrt(lo * hi) for lo, hi in zip(FINE_EDGES, FINE_EDGES[1:])]
-                cells = [fine[f"{lo}-{hi}"] for lo, hi in zip(FINE_EDGES, FINE_EDGES[1:])]
+                xs = [math.sqrt(lo * hi) for lo, hi in pairwise(FINE_EDGES)]
+                cells = [fine[f"{lo}-{hi}"] for lo, hi in pairwise(FINE_EDGES)]
             else:
                 data = sweep.get(preset, {}).get("by_variant", {}).get(variant)
                 if not data:

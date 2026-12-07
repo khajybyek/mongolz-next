@@ -168,6 +168,12 @@ def test_wider_breakdown_joins_exposures_to_face_attributes():
     assert out["valid_faces"]["faces"] == 2
     assert out["overall"]["placement_failures"] == 1
     assert out["overall"]["application_only_failures"] == 1
+    assert out["overall"]["exposed_by_coverage"] == {
+        "unmasked (coverage 0)": 1, "coverage <0.5": 0, "coverage 0.5-<min": 0,
+        "covered, too few pixels changed": 1}
+    assert (out["overall"]["images"]["faces"], out["overall"]["images"]["exposed"]) == (2, 2)
+    assert (out["by_height"]["64-128"]["images"]["faces"],
+            out["by_height"]["64-128"]["images"]["exposed"]) == (1, 0)
     assert out["latency"]["images_per_s_masking_only"] == 20.0
     # 8 px wide at 640/1024 scale is under InsightFace's 20 px box floor; 60 px is not
     floor = out["insightface_box_floor"]
