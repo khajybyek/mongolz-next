@@ -41,7 +41,7 @@ describe("revealWithheldByPrivacy", () => {
 });
 
 describe("reveal privacy copy", () => {
-  // The same screens call it 공개 (modal title, 공개 실패, /jobs 얼굴 공개).
+  // The same screens call it 복원 (modal title, 복원 실패, /jobs 얼굴 복원).
   const KR_REVEAL_KEYS: TranslationKey[] = [
     "pb_privacy_spans_desc",
     "pb_privacy_schedule_desc",
@@ -72,7 +72,7 @@ describe("reveal privacy copy", () => {
   });
 
   // The privacy-mode badge / legend (/live, /grid, /wall) and the schedule
-  // page's mode copy sit next to 공개 / «ил болгох» elsewhere on screen.
+  // page's mode copy sit next to 복원 / «ил болгох» elsewhere on screen.
   const PRIVACY_MODE_KEYS: TranslationKey[] = [
     "privacy_mode_legend",
     "privacy_mode_badge_title",

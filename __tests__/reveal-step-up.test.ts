@@ -275,7 +275,7 @@ describe("no second prompt within 15 minutes", () => {
     // A password step-up opens reveal requests only, so its note says so.
     expect(T.pb_reauth_note.en).toMatch(/Reveal requests won't ask again/);
     expect(T.pb_reauth_note.mn).toContain("reveal хүсэлт");
-    expect(T.pb_reauth_note.kr).toContain("공개 요청");
+    expect(T.pb_reauth_note.kr).toContain("복원 요청");
   });
 
   it("the stepper pill names neither factor", () => {
