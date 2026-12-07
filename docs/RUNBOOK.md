@@ -775,6 +775,14 @@ empty window), or announce the change. A legacy baked upload stays listed
 for its uploader but cannot be played back by them (the storage policy is
 camera-based).
 
+**Anonymous role (20261207130000):** `anon` holds no privilege on any table or
+view in `public`, and new tables no longer start with one. An unauthenticated
+PostgREST read now stops at the privilege check (`42501 permission denied`)
+before any RLS policy expression runs. Nothing in the app reads a table as
+`anon`; `public.ping()` (the `/api/uptime` probe) is unaffected. A new table
+that must be readable before sign-in needs an explicit `grant … to anon` in
+its migration.
+
 **Grant access:** `/cameras` → the camera's "Live: …" badge (or open
 `/cameras/<id>/permissions`) → pick the viewer → `View` → Grant. A TOTP
 step-up is asked for; the grant writes `CAM_PERM_GRANT` to the audit log and
