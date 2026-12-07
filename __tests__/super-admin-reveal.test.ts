@@ -614,9 +614,9 @@ describe("lib/reveal-self-approval", () => {
     expect(revealLedgerDetail("j-1", "x")).toBe("job j-1 · x");
   });
 
-  it("the latest claim (20261207120000) matches all three ledger rows by subject_id, never by detail", () => {
+  it("the latest claim (20261207140000) matches all three version 2 ledger rows by subject_id, never by detail", () => {
     const dir = join(__dirname, "..", "supabase", "migrations");
-    const latest = "20261207120000_audit_subject_and_hash_v2.sql";
+    const latest = "20261207140000_seal_audit_v1_history.sql";
     const migration = readFileSync(join(dir, latest), "utf8");
     // No later migration may redefine the claim without updating this test.
     const later = readdirSync(dir)
@@ -638,6 +638,10 @@ describe("lib/reveal-self-approval", () => {
     expect(claim).toContain(`ledger.action = '${SELF_APPROVED_AUDIT_ACTION}'`);
     expect(claim).toContain("ledger.subject_id = job.id");
     expect(claim).toContain("ledger.user_id = job.requested_by");
+    // Only version 2 rows count: subject_id is outside the version 1 hash.
+    for (const alias of ["request_row", "approval_row", "ledger"]) {
+      expect(claim).toContain(`${alias}.hash_version = 2`);
+    }
     // No text matching is left in the claim body (comments aside).
     const code = claim.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
     expect(code).not.toMatch(/starts_with|\blike\b|\.detail\b/i);
