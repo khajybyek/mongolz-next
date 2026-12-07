@@ -6,7 +6,8 @@ Left:  production reveal jobs — processing seconds per second of output video,
        (box = IQR, bar = median; log scale), with the real-time line. Optional
        hollow markers: the same code versions rendering one synthetic clip on
        the benchmark machine (a local reference, not production).
-Right: live capture loop on the benchmark machine — per-frame masking time
+Right: live masking path on the benchmark machine — grey: FaceMasker.mask alone
+       (``isolate``); colour: per-frame masking time
        (FaceMasker.mask inside RecordingSession._emit_frame) of every masked
        frame of the selected run of each repetition, per resolution x face
        count (box = IQR, whiskers p5–p95, tick = p99), with the 66.7 ms budget
@@ -130,7 +131,7 @@ def left_panel(ax, prod: dict, refs: list[dict]):
             x, y = pos[j["job_seq"]]
             ax.annotate(f"{j['output_duration_sec']:.0f}-s live-camera clip, {j['n_targets']:.0f} targets: "
                         f"{j['processing_s']:,.0f} s\n(2nd claim; first claim lost, "
-                        f"{j['queue_wait_s']:,.0f} s queue)", xy=(x, y), xytext=(1.22, 0.6), fontsize=7.2,
+                        f"{j['queue_wait_s']:,.0f} s queue)", xy=(x, y), xytext=(2.27, 6.0), fontsize=7.2,
                         color=INK, ha="left", va="center", arrowprops=arrow)
     slow = [j for j in jobs if j.get("era") == "E0" and j["proc_per_output_s"] > 20]
     if slow:
@@ -150,7 +151,7 @@ def left_panel(ax, prod: dict, refs: list[dict]):
             ax.text(xm + 0.13, r["value"], r["label"], va="center", ha="left", fontsize=6.8, color=INK,
                     linespacing=1.05)
     ax.axhline(1.0, color=INK, linewidth=0.9, zorder=2)
-    ax.text(-0.45, 1.07, "real time (1 s of processing per 1 s of video)", ha="left", va="bottom", fontsize=7.5,
+    ax.text(-0.45, 0.94, "real time (1 s of processing per 1 s of video)", ha="left", va="top", fontsize=7.5,
             color=INK)
     ticks = list(range(len(periods))) + ([xm] if xm is not None else [])
     labels = [ERA_TICKS[p] for p in periods] + (["Apple M2, local\n(synthetic clip)"] if xm is not None else [])
@@ -165,7 +166,7 @@ def left_panel(ax, prod: dict, refs: list[dict]):
     note = (f"One dot per completed job (n = {n}, 8 May – 10 Nov 2026); box = IQR, bar = median. Processing = "
             "completed_at − started_at\n(download + decrypt + render + upload; the last claim) ÷ output clip "
             "length. May code: Haar-only masking + identity match every 10th frame;\nSep–Nov: shared FaceMasker "
-            "(+ InsightFace every 5th frame) + match every 10th. Hosts (project notes): Railway us-west2 until "
+            "(+ InsightFace every 5th frame) + match every 10th.\nHosts (project notes): Railway us-west2 until "
             "20 Sep, asia-southeast1 after.")
     if refs:
         note += ("\nLocal markers: the same code versions rendering one synthetic 60-frame 960×540 clip (3 faces), "
@@ -175,28 +176,46 @@ def left_panel(ax, prod: dict, refs: list[dict]):
     ax.xaxis.grid(False)
 
 
-def right_panel(ax, results: list[dict], traces: dict, machine: str):
+def _isolate_ms(r: dict) -> np.ndarray:
+    reps = r.get("mask_ms_per_rep")
+    return np.array([v for ms in reps for v in ms] if reps else r["mask_ms_best_per_frame"], dtype=float)
+
+
+def right_panel(ax, results: list[dict], traces: dict, machine: str, isolate: list[dict]):
     conds = sorted({(r["width"], r["height"], r["faces"]) for r in results}, key=lambda c: (c[0] * c[1], c[2]))
+    iso = {(r["width"], r["height"], r["faces"]): r for r in isolate}
     rng = np.random.default_rng(5)
     colors = {}
+    dx_iso, dx_live = (-0.2, 0.14) if iso else (0.0, 0.0)
     for i, (w, h, n) in enumerate(conds):
         color = colors.setdefault((w, h), [BLUE, ORANGE][len(colors) % 2])
         runs = [r for r in results if (r["width"], r["height"], r["faces"]) == (w, h, n)]
         ms = np.concatenate([np.array([row[1] for row in traces[r["label"]]["mask"]], dtype=float) for r in runs])
         show = ms if len(ms) <= 1500 else rng.choice(ms, 1500, replace=False)
-        xs = i + rng.uniform(-0.23, 0.23, len(show))
+        xl = i + dx_live
+        xs = xl + rng.uniform(-0.16, 0.16, len(show))
         ax.scatter(xs, show, s=3, color=color, alpha=0.25, linewidths=0, zorder=2, rasterized=True)
-        _box(ax, i, ms, 0.62, whiskers=(5, 95))
+        _box(ax, xl, ms, 0.4, whiskers=(5, 95))
         p50, p95, p99 = np.percentile(ms, [50, 95, 99])
-        ax.scatter([i], [p99], marker="_", s=110, color=INK, linewidths=1.3, zorder=5)
+        ax.scatter([xl], [p99], marker="_", s=80, color=INK, linewidths=1.3, zorder=5)
         held = sum(r["frames_held"] for r in runs) / max(1, sum(r["frames_emitted"] for r in runs))
         eff = statistics.median(r["fresh_fps"] for r in runs)
-        ax.text(i, 0.012, f"p50 {p50:,.0f} ms\np95 {p95:,.0f} · p99 {p99:,.0f}\nheld {100 * held:.0f}%\n"
-                f"{eff:.1f} fresh fps", transform=ax.get_xaxis_transform(), ha="center", va="bottom",
-                fontsize=6.8, color=INK2, linespacing=1.1)
+        lines = []
+        if (w, h, n) in iso:
+            ims = _isolate_ms(iso[(w, h, n)])
+            xi = i + dx_iso
+            ax.scatter(xi + rng.uniform(-0.07, 0.07, len(ims)), ims, s=3, color=INK2, alpha=0.3, linewidths=0,
+                       zorder=2, rasterized=True)
+            _box(ax, xi, ims, 0.2, color=INK2, whiskers=(5, 95))
+            i50, i95, i99 = np.percentile(ims, [50, 95, 99])
+            ax.scatter([xi], [i99], marker="_", s=50, color=INK2, linewidths=1.3, zorder=5)
+            lines.append(f"isolated {i50:,.0f} / {i95:,.0f} / {i99:,.0f}")
+        lines += [f"live {p50:,.0f} / {p95:,.0f} / {p99:,.0f}", f"held {100 * held:.0f}% · {eff:.1f} fresh fps"]
+        ax.text(i, 0.012, "\n".join(lines), transform=ax.get_xaxis_transform(), ha="center", va="bottom",
+                fontsize=6.5, color=INK2, linespacing=1.1)
     ax.axhline(BUDGET_MS, color=INK, linewidth=0.9, zorder=3)
-    ax.text(-0.5, BUDGET_MS * 1.06, "66.7 ms budget (15 fps)", ha="left", va="bottom", fontsize=7.5,
-            color=INK)
+    ax.text(1.008, BUDGET_MS, "66.7 ms\n= 15 fps\nbudget", transform=ax.get_yaxis_transform(), ha="left",
+            va="center", fontsize=7.5, color=INK, clip_on=False, linespacing=1.1)
     ax.set_xticks(range(len(conds)), [f"{n} face{'s' if n > 1 else ''}" for (_w, _h, n) in conds], fontsize=8.5,
                   color=INK)
     ax.set_xlim(-0.6, len(conds) - 0.4)
@@ -204,7 +223,9 @@ def right_panel(ax, results: list[dict], traces: dict, machine: str):
     top = float(np.percentile(allms, 99.8)) * 1.5
     ticks = [t for t in (2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000) if t <= top * 1.2]
     _log_axis(ax, ticks)
-    ax.set_ylim(max(1.0, float(np.percentile(allms, 0.2)) / 3.2), top)
+    low = min(float(np.percentile(allms, 0.2)), *(float(np.percentile(_isolate_ms(r), 0.2)) for r in isolate)) \
+        if isolate else float(np.percentile(allms, 0.2))
+    ax.set_ylim(max(1.0, low / 4.5), top)
     for (w, h), color in colors.items():
         idx = [i for i, c in enumerate(conds) if (c[0], c[1]) == (w, h)]
         ax.plot([min(idx) - 0.3, max(idx) + 0.3], [-0.085, -0.085], transform=ax.get_xaxis_transform(),
@@ -212,7 +233,7 @@ def right_panel(ax, results: list[dict], traces: dict, machine: str):
         ax.text(statistics.mean(idx), -0.11, f"{w}×{h}", transform=ax.get_xaxis_transform(), ha="center",
                 va="top", fontsize=8.5, color=INK)
     ax.set_ylabel("masking time per frame (ms)", fontsize=8.5, color=INK2)
-    ax.set_title(f"Live capture loop on {machine}: masking time per frame", loc="left", fontsize=10, color=INK,
+    ax.set_title(f"Live masking path on {machine}: time per frame", loc="left", fontsize=10, color=INK,
                  fontweight="semibold", pad=8)
     reps = sorted({r["rep"] for r in results})
     secs = sorted({round(r["source_seconds"]) for r in results})
@@ -221,16 +242,22 @@ def right_panel(ax, results: list[dict], traces: dict, machine: str):
     others = [(r.get("during") or {}).get("others_cpu_pct_mean") for r in results]
     others = [o for o in others if o is not None]
     contended = sum(bool((r.get("during") or {}).get("contended")) for r in results)
-    note = (f"Every masked frame of {len(reps)} × {'/'.join(map(str, secs))}-s runs per condition (15 fps paced "
-            f"synthetic source, StyleGAN3 faces {'/'.join(map(str, sizes))} px), production\nRecordingSession loop: "
-            "Haar 1.1/8/60 px every masked frame + InsightFace every 5th, HLS + original encoders, 1 Hz ArcFace "
-            "task.\nBox = IQR, whiskers p5–p95, tick = p99. held = output frames the lag guard (> 0.5 s behind) "
-            "re-emitted; fresh fps = newly masked frames per second.\n"
-            f"Shared machine, 1-min load {min(loads):.0f}–{max(loads):.0f}")
+    note = ""
+    if iso:
+        io = [(r.get("during") or {}).get("others_cpu_pct_mean") for r in isolate]
+        io = [o for o in io if o is not None]
+        note += ("Grey (left of each pair): FaceMasker.mask alone, one frame after another (3 × 150 frames"
+                 + (f"; other processes {min(io) / 100:.1f}–{max(io) / 100:.1f} cores" if io else "") + ").\n")
+    note += (f"Colour: every masked frame of {len(reps)} × {'/'.join(map(str, secs))}-s runs of the production "
+             f"RecordingSession loop (15 fps paced synthetic source, StyleGAN3 faces\n{'/'.join(map(str, sizes))} px; "
+             "Haar 1.1/8/60 px every frame + InsightFace every 5th, HLS + original encoders, 1 Hz ArcFace task "
+             "in the same process).\nBox = IQR, whiskers p5–p95, tick = p99; numbers = p50 / p95 / p99 ms. held = "
+             "output frames the lag guard (> 0.5 s behind)\nre-emitted; fresh fps = newly masked frames/s.\n"
+             f"Shared machine, 1-min load {min(loads):.0f}–{max(loads):.0f}")
     if others:
-        note += f"; other processes {min(others) / 100:.1f}–{max(others) / 100:.1f} of 8 cores during the runs"
-    note += f" ({contended} of {len(results)} runs contended): indicative timings."
-    ax.text(0.0, -0.24, note, transform=ax.transAxes, fontsize=6.9, color=INK2, va="top", linespacing=1.2)
+        note += f"; other processes {min(others) / 100:.1f}–{max(others) / 100:.1f} of 8 cores during live runs"
+    note += f" ({contended} of {len(results)} contended): indicative timings."
+    ax.text(0.0, -0.2, note, transform=ax.transAxes, fontsize=6.7, color=INK2, va="top", linespacing=1.2)
     _style(ax)
 
 
@@ -258,8 +285,10 @@ def main() -> int:
     plt.rcParams["font.family"] = ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"]
     fig, (left, right) = plt.subplots(1, 2, figsize=(14.2, 6.4), gridspec_kw={"width_ratios": [1.12, 1.25]})
     left_panel(left, prod, refs)
-    right_panel(right, results, traces, a.machine)
-    fig.subplots_adjust(left=0.055, right=0.99, top=0.93, bottom=0.25, wspace=0.17)
+    iso_path = a.bench / "isolate_results.json"
+    isolate = json.loads(iso_path.read_text()) if iso_path.exists() else []
+    right_panel(right, results, traces, a.machine, isolate)
+    fig.subplots_adjust(left=0.055, right=0.955, top=0.93, bottom=0.25, wspace=0.17)
     fig.savefig(a.out, dpi=200, facecolor="white")
     print(f"wrote {a.out}")
     return 0

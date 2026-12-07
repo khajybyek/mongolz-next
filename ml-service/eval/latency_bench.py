@@ -767,6 +767,7 @@ def cmd_isolate(args, rp, engine, ffmpeg_path: str) -> list[dict]:
                 "masker_capacity_fps": round(1000 / mean_mask, 2),
                 "boxes_per_frame": round(statistics.fmean(boxes), 3) if boxes else None,
                 "mask_ms_best_per_frame": [round(v, 3) for v in best],
+                "mask_ms_per_rep": [[round(v, 3) for v in ms] for ms in per_rep_mask],
                 "insight_flags": flags,
                 "loadavg_before": load_before, "loadavg_after": _loadavg(),
                 "uptime_before": up_before, "uptime_after": _uptime(),
