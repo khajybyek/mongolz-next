@@ -35,6 +35,42 @@ from recording_pipeline import (  # noqa: E402
     INSIGHTFACE_BLUR_EVERY_N,
     INSIGHTFACE_MIN_CONFIDENCE,
 )
+from view_renderer import (  # noqa: E402
+    _HAAR_MIN_NEIGHBORS as VIEW_HAAR_MIN_NEIGHBORS,
+    _HAAR_MIN_SIZE as VIEW_HAAR_MIN_SIZE,
+    _HAAR_SCALE as VIEW_HAAR_SCALE,
+    _PAD_RATIO as VIEW_PAD_RATIO,
+)
+
+
+# FaceMasker arguments of each production rendering path; every argument not
+# listed is the FaceMasker default there too (InsightFace every 5th frame,
+# confidence 0.55, 15-frame persistence, InsightFace on a copy scaled to at
+# most 640 px). All three paths run strict (fail_closed).
+# tests/test_recall_eval.py compares these with the production call sites so
+# they cannot drift silently.
+PRESETS: dict[str, dict[str, object]] = {
+    # recording_pipeline.RecordingSession: live HLS and the legacy baked MP4.
+    "live": {
+        "haar_scale": HAAR_SCALE_FACTOR, "haar_neighbors": HAAR_MIN_NEIGHBORS,
+        "haar_min_size": HAAR_MIN_SIZE, "insight_every_n": INSIGHTFACE_BLUR_EVERY_N,
+        "insight_min_confidence": INSIGHTFACE_MIN_CONFIDENCE,
+        "persist_frames": BLUR_PERSIST_FRAMES, "pad_ratio": BLUR_PAD_RATIO,
+    },
+    # view_renderer.render_blurred_view / render_blurred_frame: playback view
+    # and evidence stills.
+    "view": {
+        "haar_scale": VIEW_HAAR_SCALE, "haar_neighbors": VIEW_HAAR_MIN_NEIGHBORS,
+        "haar_min_size": VIEW_HAAR_MIN_SIZE, "pad_ratio": VIEW_PAD_RATIO,
+    },
+    # reveal_job.RevealProcessor._selective_blur: every non-target face of a reveal.
+    "reveal": {
+        "haar_scale": 1.05, "haar_neighbors": 3, "haar_min_size": (20, 20),
+        "pad_ratio": 0.35, "merge_iou": 0.7,
+    },
+}
+# Media that is not the operator's own consented footage must say what it is.
+BASIS_KINDS = ("public_research_dataset", "synthetic")
 
 
 IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".bmp"})
@@ -69,8 +105,39 @@ def _boxes(value: object, label: str) -> tuple[Box, ...]:
     return tuple(boxes)
 
 
+def _data_basis(manifest: dict) -> dict[str, str]:
+    """Own footage needs confirmed consent; anything else declares its basis.
+
+    ``basis`` is for a published research benchmark used under its license
+    (``kind: public_research_dataset`` with ``name`` and ``license``) or for
+    generated faces of nobody (``kind: synthetic`` with ``name``). It is never
+    a way around consent for an operator's own camera footage.
+    """
+    basis = manifest.get("basis")
+    if basis is None:
+        if manifest.get("consent_confirmed") is not True:
+            raise ValueError("manifest must explicitly confirm consent for all media")
+        return {"kind": "consent"}
+    if "consent_confirmed" in manifest:
+        raise ValueError("declare either consent_confirmed or basis, not both")
+    if not isinstance(basis, dict) or basis.get("kind") not in BASIS_KINDS:
+        raise ValueError("basis kind must be public_research_dataset or synthetic")
+    fields = ("name", "license") if basis["kind"] == "public_research_dataset" else ("name",)
+    out = {"kind": basis["kind"]}
+    for field in fields:
+        value = basis.get(field)
+        if not isinstance(value, str) or not value.strip() or len(value) > 200:
+            raise ValueError(f"basis {field} must be a short non-empty string")
+        out[field] = value.strip()
+    return out
+
+
 def load_manifest(manifest_path: Path) -> list[Asset]:
     """Validate every source before opening any video; accept no network paths."""
+    return load_manifest_with_basis(manifest_path)[0]
+
+
+def load_manifest_with_basis(manifest_path: Path) -> tuple[list[Asset], dict[str, str]]:
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -78,8 +145,7 @@ def load_manifest(manifest_path: Path) -> list[Asset]:
     if (not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int
             or manifest["schema_version"] != 1):
         raise ValueError("manifest schema_version must be 1")
-    if manifest.get("consent_confirmed") is not True:
-        raise ValueError("manifest must explicitly confirm consent for all media")
+    basis = _data_basis(manifest)
     entries = manifest.get("assets")
     if not isinstance(entries, list) or not entries:
         raise ValueError("manifest must contain at least one asset")
@@ -132,7 +198,7 @@ def load_manifest(manifest_path: Path) -> list[Asset]:
                     raise ValueError(f"{asset_id}: duplicate frame annotation")
                 annotations[index] = _boxes(item.get("faces"), asset_id)
         assets.append(Asset(asset_id, kind, path, annotations))
-    return assets
+    return assets, basis
 
 
 def _local_insight_engine(model_root: Path):
@@ -344,6 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--report", type=Path, help="Local JSON report; never contains source paths or pixels")
     parser.add_argument("--detector", choices=("haar", "insight"), required=True)
+    parser.add_argument("--preset", choices=tuple(PRESETS), default="live",
+                        help="Production masker settings: live capture, playback view, or reveal bystanders")
     parser.add_argument("--privacy-mode", choices=("standard", "private"), default="standard")
     parser.add_argument("--model-root", type=Path, default=Path("~/.insightface"))
     parser.add_argument("--min-coverage", type=float, default=0.90)
@@ -351,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-frames", type=int, default=100_000)
     args = parser.parse_args(argv)
     try:
-        assets = load_manifest(args.manifest)
+        assets, basis = load_manifest_with_basis(args.manifest)
         if args.report:
             report_path = args.report.expanduser().resolve()
             if report_path == args.manifest.resolve() or any(
@@ -363,23 +431,26 @@ def main(argv: list[str] | None = None) -> int:
         def make_masker() -> FaceMasker:
             masker = FaceMasker(
                 engine,
-                haar_scale=HAAR_SCALE_FACTOR,
-                haar_neighbors=HAAR_MIN_NEIGHBORS,
-                haar_min_size=HAAR_MIN_SIZE,
-                insight_every_n=INSIGHTFACE_BLUR_EVERY_N,
-                insight_min_confidence=INSIGHTFACE_MIN_CONFIDENCE,
-                persist_frames=BLUR_PERSIST_FRAMES,
-                pad_ratio=BLUR_PAD_RATIO,
+                **PRESETS[args.preset],
                 fail_closed=args.detector == "insight",
             )
             masker.embeddings_allowed = args.privacy_mode == "standard"
             return masker
 
+        probe = make_masker()
+        settings = {name: getattr(probe, name) for name in (
+            "haar_scale", "haar_neighbors", "haar_min_size", "insight_every_n",
+            "insight_min_confidence", "persist_frames", "pad_ratio", "max_side",
+            "merge_iou", "fail_closed",
+        )}
+        settings["haar_min_size"] = list(settings["haar_min_size"])
         result = evaluate(assets, make_masker,
                           min_coverage=args.min_coverage,
                           min_altered_fraction=args.min_altered_fraction,
                           max_frames=args.max_frames)
-        result["configuration"] = {"detector": args.detector, "privacy_mode": args.privacy_mode}
+        result["configuration"] = {"detector": args.detector, "preset": args.preset,
+                                   "privacy_mode": args.privacy_mode, "masker": settings,
+                                   "data_basis": basis}
         if args.report:
             args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         summary = result["summary"]
