@@ -204,3 +204,32 @@ still per scene, where a fixed camera sees people from above, at a fixed
 resolution, over many frames as they approach. Use WIDER for the size and
 condition breakdowns and to compare presets; claim nothing about a site
 without a consented capture from its own cameras.
+
+### Results of the first run (2026-12-07, commit `0042a08`)
+
+Exposure = share of annotated faces whose box is less than 90 % covered by
+the mask footprint or has fewer than 10 % of its pixels changed (the tool's
+default thresholds); 95 % Wilson intervals. Private (detector-only) mode; in
+the sweep, standard and private mode exposed exactly the same faces.
+
+| | live | view | reveal |
+|---|---:|---:|---:|
+| WIDER val, all 39,697 faces | 79.2 % [78.8, 79.6] | 65.4 % [64.9, 65.8] | 65.3 % [64.8, 65.7] |
+| WIDER, height <16 px (15,851) | 99.5 % | 93.1 % | 93.0 % |
+| WIDER, 16–32 px (11,184) | 98.8 % | 74.6 % | 74.5 % |
+| WIDER, 32–64 px (7,553) | 54.7 % | 32.2 % | 32.2 % |
+| WIDER, 64–128 px (3,191) | 12.1 % | 10.5 % | 10.1 % |
+| WIDER, ≥128 px (1,918) | 5.1 % | 4.5 % | 4.2 % |
+| WIDER photos with ≥1 exposed face (3,222) | 47.4 % | 43.5 % | 43.2 % |
+| Sweep 1280×720, all 2,100 faces | 51.0 % [48.9, 53.2] | 20.3 % [18.7, 22.1] | 20.3 % |
+| Sweep, clean, 16–48 px (140) | 100 % | 22 % (16 px: 100 %, 20 px: 55 %) | same as view |
+| Sweep, clean, ≥64 px (140) | 0 % | 0 % | 0 % |
+
+The live preset leaves every clean frontal face of 16–48 px in a 1280×720
+frame unmasked on a detection frame: its Haar pass starts at 60 px and the
+InsightFace pass sees the frame at a quarter of its size (640 px copy, then
+the 320 px detector input), so a 48 px face is 12 px to SCRFD. The view and
+reveal presets catch frontal faces from 24 px with Haar, but a ±30° roll
+defeats Haar (exposure 95 % at 32–40 px, 45 % at 64 px). Full tables:
+`recall_tables.md` of the run; all timings were taken on a shared machine
+with load averages 15–190 and are logged next to each run in `timing.log`.
