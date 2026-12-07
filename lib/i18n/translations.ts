@@ -28,11 +28,11 @@ export const T = {
   dash_enabled_cameras: { mn: "Идэвхжүүлсэн камер", en: "Enabled cameras", kr: "활성화된 카메라" },
   dash_login_failed: { mn: "Нэвтрэх оролдлого амжилтгүй", en: "Sign-in failed", kr: "로그인 실패" },
   dash_login_blocked: { mn: "Нэвтрэхийг хориглосон", en: "Sign-in blocked", kr: "로그인 차단됨" },
-  dash_reveal_requested: { mn: "Нүүр ил болгох хүсэлт", en: "Reveal requested", kr: "공개 요청됨" },
-  dash_reveal_approved: { mn: "Нүүр ил болгохыг зөвшөөрсөн", en: "Reveal approved", kr: "공개 승인됨" },
-  dash_reveal_rejected: { mn: "Нүүр ил болгохоос татгалзсан", en: "Reveal rejected", kr: "공개 거부됨" },
-  dash_reveal_self_approved: { mn: "Супер админ зөвшөөрөлгүйгээр ил болгосон", en: "Reveal self-approved (super admin)", kr: "공개 자체 승인 (최고 관리자)" },
-  dash_reveal_completed: { mn: "Нүүр ил болгож дууссан", en: "Reveal completed", kr: "공개 완료됨" },
+  dash_reveal_requested: { mn: "Нүүр ил болгох хүсэлт", en: "Reveal requested", kr: "복원 요청됨" },
+  dash_reveal_approved: { mn: "Нүүр ил болгохыг зөвшөөрсөн", en: "Reveal approved", kr: "복원 승인됨" },
+  dash_reveal_rejected: { mn: "Нүүр ил болгохоос татгалзсан", en: "Reveal rejected", kr: "복원 거부됨" },
+  dash_reveal_self_approved: { mn: "Супер админ зөвшөөрөлгүйгээр ил болгосон", en: "Reveal self-approved (super admin)", kr: "복원 자체 승인 (최고 관리자)" },
+  dash_reveal_completed: { mn: "Нүүр ил болгож дууссан", en: "Reveal completed", kr: "복원 완료됨" },
   home_preview_label: { mn: "Интерфэйсийн жишээ", en: "Product preview", kr: "제품 미리보기" },
   home_preview_note: { mn: "Жишээ өгөгдөл · Бодит хяналтын мэдээлэл нэвтэрсний дараа харагдана", en: "Illustrative data · Sign in to view your workspace", kr: "예시 데이터 · 로그인하여 실제 현황을 확인하세요" },
   home_workspace: { mn: "Хяналтын төв", en: "Control center", kr: "통합 관제" },
@@ -62,7 +62,7 @@ export const T = {
   nav_webhooks: { mn: "Webhook", en: "Webhooks", kr: "웹훅" },
   nav_active_learning: { mn: "Active Learning", en: "Active Learning", kr: "학습 피드백" },
   nav_benchmarks: { mn: "Гүйцэтгэл", en: "Benchmarks", kr: "성능" },
-  nav_reveal_approvals: { mn: "Reveal зөвшөөрөл", en: "Reveal Approvals", kr: "공개 승인" },
+  nav_reveal_approvals: { mn: "Reveal зөвшөөрөл", en: "Reveal Approvals", kr: "복원 승인" },
   nav_retention: { mn: "Хадгалах хугацаа", en: "Retention", kr: "보존 정책" },
   nav_alerts_live: { mn: "Alerts Live", en: "Alerts Live", kr: "실시간 알림" },
   nav_db_monitor: { mn: "DB Performance", en: "DB Performance", kr: "DB 성능" },
@@ -195,11 +195,11 @@ export const T = {
   recent_24h: { mn: "Сүүлийн 24 цаг", en: "Last 24h", kr: "최근 24시간" },
 
   // ── Reveal approvals ──
-  reveal_approvals_title: { mn: "Reveal зөвшөөрөл", en: "Reveal approvals", kr: "공개 승인" },
+  reveal_approvals_title: { mn: "Reveal зөвшөөрөл", en: "Reveal approvals", kr: "복원 승인" },
   reveal_approvals_subtitle: {
     mn: "4-eyes зарчим — Reveal job-ыг зөвхөн өөр admin зөвшөөрсний дараа гүйцэтгэнэ. Супер админы өөрийн хүсэлт зөвшөөрөлгүйгээр шууд ажиллаж, доор «өөрөө баталсан» гэж харагдана.",
     en: "4-eyes principle — a reveal job runs only after a second admin approves. The super admin's own requests run immediately and appear below as self-approved.",
-    kr: "4-eyes 원칙 — 공개 작업은 다른 관리자의 승인 후에만 실행됩니다. 슈퍼 관리자의 요청은 승인 없이 즉시 실행되며 아래에 자체 승인으로 표시됩니다.",
+    kr: "4-eyes 원칙 — 복원 작업은 다른 관리자의 승인 후에만 실행됩니다. 슈퍼 관리자의 요청은 승인 없이 즉시 실행되며 아래에 자체 승인으로 표시됩니다.",
   },
   pending_label: { mn: "Хүлээгдэж буй", en: "Pending", kr: "대기 중" },
   recent_decisions: { mn: "Сүүлийн шийдвэрүүд", en: "Recent decisions", kr: "최근 결정" },
@@ -353,12 +353,12 @@ export const T = {
   schedule_explain_masking: {
     mn: "Нүүрний маск үргэлж идэвхтэй — шууд дамжуулалт болон бичлэг тоглуулах аль ч горимд маскласан хэвээр. Хуваарь хэзээ ч видеог илрүүлэхгүй; нүүрийг зөвхөн аудитлагдсан нүүр тайлах ажлаар ил болгоно (хоёр дахь админ батална; супер админы өөрийн хүсэлтэд шаардлагагүй).",
     en: "Face masking is always on — live view and playback stay masked in both modes. A schedule never un-masks video; un-masking is only ever the audited reveal job (a second admin approves it, except for the super admin's own reveals).",
-    kr: "얼굴 마스킹은 항상 켜져 있습니다 — 두 모드 모두 실시간 화면과 재생은 마스킹된 상태입니다. 일정은 영상의 마스킹을 절대 해제하지 않으며, 해제는 오직 감사 기록이 남는 공개 작업으로만 가능합니다(슈퍼 관리자 본인의 공개를 제외하면 다른 관리자가 승인).",
+    kr: "얼굴 마스킹은 항상 켜져 있습니다 — 두 모드 모두 실시간 화면과 재생은 마스킹된 상태입니다. 일정은 영상의 마스킹을 절대 해제하지 않으며, 해제는 오직 감사 기록이 남는 복원 작업으로만 가능합니다(슈퍼 관리자 본인의 복원을 제외하면 다른 관리자가 승인).",
   },
   schedule_explain_private: {
     mn: "«Нууцлал» горимд нүүр таних, нүүрний бичлэг/зураг хадгалах, сэжигтэн тулгах, сэрэмжлүүлэг, захын төхөөрөмж дээрх боловсруулалт бүгд унтарна. Тэр үед бичигдсэн хэсгийн нүүрийг ил болгох боломжгүй.",
     en: "Private switches off face recognition, stored faces and crops, suspect matching, alerts and edge inference. Footage captured in private mode can never be revealed.",
-    kr: "프라이버시 모드에서는 얼굴 인식, 얼굴 기록·크롭 저장, 용의자 매칭, 알림, 엣지 추론이 모두 꺼집니다. 이 모드에서 촬영된 영상은 공개할 수 없습니다.",
+    kr: "프라이버시 모드에서는 얼굴 인식, 얼굴 기록·크롭 저장, 용의자 매칭, 알림, 엣지 추론이 모두 꺼집니다. 이 모드에서 촬영된 영상은 복원할 수 없습니다.",
   },
   schedule_explain_capture: {
     mn: "Горим нь кадр бичигдэх мөчид үйлчилнэ, үзэх үед биш. Цонхны хил дээр ML үйлчилгээ аюулгүй тал руу хазайдаг: нууцлалын цонх дууссанаас хойш хэдэн секундын дараа л таних дахин асна. Өөрчлөлт ажиллаж буй камерт ихэвчлэн 30 орчим секундэд хүрнэ; ML өгөгдлийн санг уншиж чадахгүй бол сүүлд уншсан хуваарийг 10 минут хүртэл хэрэглээд, дараа нь танихыг зогсооно.",
@@ -368,7 +368,7 @@ export const T = {
   schedule_explain_retroactive: {
     mn: "Нууцлалын цонх нэмэх эсвэл үндсэн горимыг нууцлал болгох нь тэр цагт АЛЬ ХЭДИЙН бичигдсэн (стандарт горимд) бичлэгийг ч ил болгохоос хасна — цонх байгаа л бол. Дараа нь сулруулбал (TOTP) тэр бичлэгийг дахин ил болгох боломжтой болно; аль хэдийн танигдсан нүүр устахгүй. Нууцлалын горимд бичигдсэн бичлэгийг хожим юу ч өөрчлөгдсөн ил болгохгүй.",
     en: "Adding a private window or switching the default to private also withholds footage ALREADY recorded in those hours (in standard mode) from reveal — for as long as the window exists. Loosening it later (TOTP step-up) makes that footage revealable again; faces already identified are not deleted. Footage captured in private mode stays unrevealable whatever changes later.",
-    kr: "프라이버시 시간대를 추가하거나 기본값을 프라이버시로 바꾸면 해당 시간에 이미 (표준 모드로) 녹화된 영상도 그 시간대가 존재하는 동안 공개에서 제외됩니다. 나중에 완화하면(TOTP 재인증) 그 영상은 다시 공개할 수 있게 되며, 이미 식별된 얼굴은 삭제되지 않습니다. 프라이버시 모드로 촬영된 영상은 이후 무엇이 바뀌어도 공개할 수 없습니다.",
+    kr: "프라이버시 시간대를 추가하거나 기본값을 프라이버시로 바꾸면 해당 시간에 이미 (표준 모드로) 녹화된 영상도 그 시간대가 존재하는 동안 복원에서 제외됩니다. 나중에 완화하면(TOTP 재인증) 그 영상은 다시 복원할 수 있게 되며, 이미 식별된 얼굴은 삭제되지 않습니다. 프라이버시 모드로 촬영된 영상은 이후 무엇이 바뀌어도 복원할 수 없습니다.",
   },
   schedule_explain_stepup: {
     mn: "Хамгаалалтыг сулруулах (стандарт цонх нэмэх, нууцлалын цонх устгах, үндсэн горимыг стандарт болгох) нь TOTP баталгаажуулалт шаардаж, бусад админд мэдэгдэнэ. Чангатгах нь нэг товшилт.",
@@ -440,7 +440,7 @@ export const T = {
   schedule_default_private: {
     mn: "Нууцлал — нүүр таних унтарсан, ил болгохгүй",
     en: "Private — no recognition, no reveal",
-    kr: "프라이버시 — 인식 없음, 공개 불가",
+    kr: "프라이버시 — 인식 없음, 복원 불가",
   },
   schedule_default_hint: {
     mn: "Үндсэн горимыг стандарт болгох нь цонхноос гадуур нүүр танихыг дахин асаана — TOTP баталгаажуулалт шаардана.",
@@ -491,7 +491,7 @@ export const T = {
   faces_subtitle: {
     mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент. Зургууд пикселжсэн — нүүрийг зөвхөн батлагдсан reveal-ээр харна.",
     en: "Gallery of every detection. Latest 60 items. Thumbnails are pixelated — faces are only shown through an approved reveal.",
-    kr: "전체 감지 갤러리. 최근 60개. 썸네일은 픽셀화되어 있으며 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다.",
+    kr: "전체 감지 갤러리. 최근 60개. 썸네일은 픽셀화되어 있으며 얼굴은 승인된 복원(reveal)으로만 볼 수 있습니다.",
   },
 
   // ── Search ──
@@ -561,8 +561,8 @@ export const T = {
   rec_encrypted_yes: { mn: "Тийм (AES-256-GCM)", en: "Yes (AES-256-GCM)", kr: "예 (AES-256-GCM)" },
   rec_encrypted_no: { mn: "Үгүй", en: "No", kr: "아니오" },
   rec_original: { mn: "Эх хувь", en: "Original", kr: "원본" },
-  rec_original_kept: { mn: "Хадгалагдсан · Reveal боломжтой", en: "Kept · Reveal possible", kr: "보존됨 · 공개 가능" },
-  rec_original_missing: { mn: "Алга — reveal боломжгүй", en: "Missing — reveal not possible", kr: "없음 — 공개 불가" },
+  rec_original_kept: { mn: "Хадгалагдсан · Reveal боломжтой", en: "Kept · Reveal possible", kr: "보존됨 · 복원 가능" },
+  rec_original_missing: { mn: "Алга — reveal боломжгүй", en: "Missing — reveal not possible", kr: "없음 — 복원 불가" },
   detected_faces_count: { mn: "Илрүүлсэн нүүр", en: "Detected faces", kr: "감지된 얼굴" },
   detected_faces_empty: {
     mn: "Энэ бичлэгт нүүр илрүүлэгдээгүй байна.",
@@ -588,7 +588,7 @@ export const T = {
   reveal_not_possible: {
     mn: "Энэ бичлэгт original хадгалагдаагүй учир Reveal боломжгүй.",
     en: "This recording has no original; reveal is not possible.",
-    kr: "이 녹화는 원본이 없어 공개할 수 없습니다.",
+    kr: "이 녹화는 원본이 없어 복원할 수 없습니다.",
   },
 
   // ── Settings ──
@@ -886,7 +886,7 @@ export const T = {
   live_recording_hint: {
     mn: "Бичлэг 100 MB хүртэл. Face detection, mosaic, encrypted original бүгд автомат — multi-ID reveal боломжтой.",
     en: "Recordings up to 100 MB. Face detection, mosaic, encrypted original all automatic — multi-ID reveal supported.",
-    kr: "녹화는 100 MB 이하입니다. 얼굴 감지, 모자이크, 암호화된 원본 모두 자동 — 다중 ID 공개 지원.",
+    kr: "녹화는 100 MB 이하입니다. 얼굴 감지, 모자이크, 암호화된 원본 모두 자동 — 다중 ID 복원 지원.",
   },
   live_cctv_press_start: {
     mn: 'Камер сонгож "Эхлүүлэх" дар',
@@ -1454,17 +1454,17 @@ export const T = {
   pb_reveal_history_title: {
     mn: "Reveal түүх",
     en: "Reveal history",
-    kr: "공개 기록",
+    kr: "복원 기록",
   },
   pb_reveal_range_btn: {
     mn: "Хүрээгээр reveal",
     en: "Reveal range",
-    kr: "범위 공개",
+    kr: "범위 복원",
   },
   pb_reveal_range_hint: {
     mn: "Зөвхөн нүүр илэрсэн хугацааны хүрээнд reveal хийх",
     en: "Reveal only the time window where faces are detected",
-    kr: "얼굴이 감지된 시간 범위에서만 공개",
+    kr: "얼굴이 감지된 시간 범위에서만 복원",
   },
   home_hero_title: {
     mn: "Олон түвшний хандалтын эрхэд суурилсан дүрс масклах, сэргээх функц бүхий ухаалаг сүлжээний камер болон нэгдсэн хяналтын серверийн хөгжүүлэлт",
@@ -1537,14 +1537,14 @@ export const T = {
   zones_subtitle: {
     mn: "Камер бүрт reveal хийгдэхгүй полигон сонгох (WC хаалга, ATM keypad гэх мэт).",
     en: "Per-camera no-reveal zones (restroom door, ATM keypad, etc).",
-    kr: "카메라별 공개 금지 영역 (화장실 출입구, ATM 키패드 등).",
+    kr: "카메라별 복원 금지 영역 (화장실 출입구, ATM 키패드 등).",
   },
   zones_camera: { mn: "Камер", en: "Camera", kr: "카메라" },
   zones_draw_hint: { mn: "Frame дотор drag хийж тэгш өнцөгт зурна.", en: "Drag inside the frame to draw a rectangle.", kr: "프레임 내부를 드래그하여 사각형을 그립니다." },
   zones_new: { mn: "Шинэ zone", en: "New zone", kr: "새 영역" },
   zones_name_placeholder: { mn: "Зоны нэр (жш: WC1)", en: "Zone name (e.g. Restroom)", kr: "영역 이름 (예: 화장실)" },
   zones_reason_placeholder: { mn: "Шалтгаан (заавал биш)", en: "Reason (optional)", kr: "사유 (선택)" },
-  zones_never_reveal: { mn: "Reveal-д хэзээ ч хүрэхгүй", en: "Never reveal faces in this zone", kr: "이 영역의 얼굴은 절대 공개 안 됨" },
+  zones_never_reveal: { mn: "Reveal-д хэзээ ч хүрэхгүй", en: "Never reveal faces in this zone", kr: "이 영역의 얼굴은 절대 복원 안 됨" },
   zones_vip_mask: { mn: "VIP mask хүчирхэгжүүлэх", en: "Enforce VIP (strong) mask", kr: "VIP(강한) 마스크 적용" },
   zones_save: { mn: "Хадгалах", en: "Save", kr: "저장" },
   zones_existing: { mn: "Идэвхтэй zone", en: "Existing zones", kr: "기존 영역" },
@@ -1711,7 +1711,7 @@ export const T = {
   face_masked_hint: {
     mn: "Пикселжүүлсэн зураг — нүүрийг зөвхөн батлагдсан reveal-ээр харна",
     en: "Pixelated preview — the face is only shown through an approved reveal",
-    kr: "픽셀화된 미리보기 — 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다",
+    kr: "픽셀화된 미리보기 — 얼굴은 승인된 복원(reveal)으로만 볼 수 있습니다",
   },
 
   // ── Human review queue (/review) ──
@@ -1785,13 +1785,13 @@ export const T = {
 
   // ── Playback: reveal action bar / multi-select (playback-player.tsx) ──
   pb_select_mode_active: { mn: "Сонгох горим идэвхтэй —", en: "Select mode active —", kr: "선택 모드 활성 —" },
-  pb_select_mode_hint: { mn: "Видеон дээрх нүүр болон доорх жагсаалтаас reveal хийх хүмүүсийг сонгоно уу. Сонгосон", en: "Pick the people to reveal from the video or the list below. Selected", kr: "영상 또는 아래 목록에서 공개할 사람을 선택하세요. 선택됨" },
+  pb_select_mode_hint: { mn: "Видеон дээрх нүүр болон доорх жагсаалтаас reveal хийх хүмүүсийг сонгоно уу. Сонгосон", en: "Pick the people to reveal from the video or the list below. Selected", kr: "영상 또는 아래 목록에서 복원할 사람을 선택하세요. 선택됨" },
   pb_people: { mn: "хүн.", en: "person(s).", kr: "명." },
-  pb_idle_hint: { mn: "Видеоны blurred нүүр дээр шууд click хийн нэг хүний reveal, эсвэл \"Сонгох горим\"-аас олон нүүр сонгоно уу.", en: "Click a blurred face in the video to reveal one person, or use \"Select mode\" to pick several.", kr: "영상의 블러 처리된 얼굴을 클릭해 한 명을 공개하거나, \"선택 모드\"로 여러 명을 선택하세요." },
+  pb_idle_hint: { mn: "Видеоны blurred нүүр дээр шууд click хийн нэг хүний reveal, эсвэл \"Сонгох горим\"-аас олон нүүр сонгоно уу.", en: "Click a blurred face in the video to reveal one person, or use \"Select mode\" to pick several.", kr: "영상의 블러 처리된 얼굴을 클릭해 한 명을 복원하거나, \"선택 모드\"로 여러 명을 선택하세요." },
   pb_no_faces: { mn: "Нүүр илрээгүй", en: "No faces detected", kr: "감지된 얼굴 없음" },
-  pb_select_many_title: { mn: "Олон нүүр сонгож reveal", en: "Select several faces to reveal", kr: "여러 얼굴을 선택해 공개" },
+  pb_select_many_title: { mn: "Олон нүүр сонгож reveal", en: "Select several faces to reveal", kr: "여러 얼굴을 선택해 복원" },
   pb_select_mode_btn: { mn: "Сонгох горим", en: "Select mode", kr: "선택 모드" },
-  pb_reveal_btn: { mn: "Reveal хийх", en: "Reveal", kr: "공개" },
+  pb_reveal_btn: { mn: "Reveal хийх", en: "Reveal", kr: "복원" },
   pb_cancel_btn: { mn: "Болих", en: "Cancel", kr: "취소" },
   pb_all_faces_title: { mn: "Бүх илрүүлсэн нүүр", en: "All detected faces", kr: "감지된 모든 얼굴" },
   pb_click_to_select: { mn: "click хийн сонго", en: "click to select", kr: "클릭하여 선택" },
@@ -1812,7 +1812,7 @@ export const T = {
   nav_edge_detect: { mn: "Browser ONNX демо", en: "Edge detect (ONNX)", kr: "엣지 감지 (ONNX)" },
   nav_edge_agents: { mn: "Edge төхөөрөмжүүд", en: "Edge devices", kr: "엣지 장치" },
   nav_thresholds: { mn: "Threshold тохируулга", en: "Thresholds", kr: "임계값 조정" },
-  nav_zk_reveal: { mn: "ZK reveal (PoC)", en: "ZK reveal (PoC)", kr: "ZK 공개 (PoC)" },
+  nav_zk_reveal: { mn: "ZK reveal (PoC)", en: "ZK reveal (PoC)", kr: "ZK 복원 (PoC)" },
   header_search: { mn: "Хайх…", en: "Search…", kr: "검색…" },
   header_search_hint: { mn: "Хуудас, үйлдэл хайх (⌘K)", en: "Search pages and actions (⌘K)", kr: "페이지·작업 검색 (⌘K)" },
   status_all_ok: { mn: "Бүх систем хэвийн", en: "All systems operational", kr: "모든 시스템 정상" },
@@ -1841,11 +1841,11 @@ export const T = {
   home_mock_live: { mn: "Шууд", en: "Live", kr: "실시간" },
   home_mock_sealed: { mn: "Битүүмжилсэн · AES-256-GCM", en: "Sealed · AES-256-GCM", kr: "봉인됨 · AES-256-GCM" },
   home_mock_pending: { mn: "4-eyes зөвшөөрөл хүлээж байна", en: "Awaiting 4-eyes approval", kr: "4-eyes 승인 대기 중" },
-  home_mock_approved: { mn: "Reveal зөвшөөрөгдлөө · 2-р admin", en: "Reveal approved · 2nd admin", kr: "공개 승인됨 · 2번째 관리자" },
+  home_mock_approved: { mn: "Reveal зөвшөөрөгдлөө · 2-р admin", en: "Reveal approved · 2nd admin", kr: "복원 승인됨 · 2번째 관리자" },
   home_mock_cameras: { mn: "Камер", en: "Cameras", kr: "카메라" },
   home_stat_embed: { mn: "ArcFace embedding", en: "ArcFace embedding", kr: "ArcFace 임베딩" },
   home_stat_enc: { mn: "Бичлэгийн шифрлэлт", en: "Recording encryption", kr: "녹화 암호화" },
-  home_stat_roles: { mn: "Эрхийн түвшин + 4-eyes", en: "Roles + 4-eyes reveal", kr: "역할 + 4-eyes 공개" },
+  home_stat_roles: { mn: "Эрхийн түвшин + 4-eyes", en: "Roles + 4-eyes reveal", kr: "역할 + 4-eyes 복원" },
   home_trust_row: { mn: "Нууцлал нэгдүгээрт · Аудитад бэлэн · Нээлттэй архитектур", en: "Privacy-first · Audit-ready · Open architecture", kr: "프라이버시 우선 · 감사 대응 · 개방형 아키텍처" },
 
   // ── Dashboard panels ──
@@ -1915,7 +1915,7 @@ export const T = {
 
   // ── i18n sweep (playback / settings / live / webhooks) ──
   // playback
-  pb_no_reveal: { mn: "reveal боломжгүй", en: "no reveal", kr: "공개 불가" },
+  pb_no_reveal: { mn: "reveal боломжгүй", en: "no reveal", kr: "복원 불가" },
   pb_approved_by: { mn: "зөвшөөрсөн:", en: "approved by", kr: "승인자:" },
   pb_rejected_by: { mn: "татгалзсан:", en: "rejected by", kr: "거부자:" },
   pb_rejected: { mn: "Татгалзсан", en: "Rejected", kr: "거부됨" },
@@ -1924,16 +1924,16 @@ export const T = {
   pb_seek_timeline: { mn: "Timeline дээр гүйлгэх", en: "Seek timeline", kr: "타임라인 탐색" },
   pb_jump_to_face: { mn: "Нүүр рүү очих", en: "Jump to face", kr: "얼굴로 이동" },
   pb_face: { mn: "Нүүр", en: "Face", kr: "얼굴" },
-  pb_reveal_this_face: { mn: "Энэ хүний нүүрийг reveal хийх", en: "Reveal this face", kr: "이 얼굴 공개" },
+  pb_reveal_this_face: { mn: "Энэ хүний нүүрийг reveal хийх", en: "Reveal this face", kr: "이 얼굴 복원" },
   pb_preparing: { mn: "Бичлэг бэлтгэж байна…", en: "Preparing recording…", kr: "녹화를 준비하는 중…" },
   pb_play_failed: { mn: "Бичлэг тоглуулах боломжгүй", en: "Cannot play recording", kr: "녹화를 재생할 수 없습니다" },
   pb_play_failed_desc: { mn: "Сервер бичлэгийг бэлтгэж чадсангүй. Дахин оролдоно уу.", en: "The server could not prepare the recording. Please retry.", kr: "서버가 녹화를 준비하지 못했습니다. 다시 시도하세요." },
   pb_select: { mn: "Сонгох", en: "Select", kr: "선택" },
   pb_deselect: { mn: "Сонголтоос хасах", en: "Deselect", kr: "선택 해제" },
-  pb_click_face_hint: { mn: "Нүүр дээр click → reveal", en: "Click a face → reveal", kr: "얼굴 클릭 → 공개" },
-  pb_modal_title: { mn: "Reveal хийх — нууцлалын журамтай", en: "Reveal — privacy-controlled action", kr: "공개 — 개인정보 보호 절차" },
+  pb_click_face_hint: { mn: "Нүүр дээр click → reveal", en: "Click a face → reveal", kr: "얼굴 클릭 → 복원" },
+  pb_modal_title: { mn: "Reveal хийх — нууцлалын журамтай", en: "Reveal — privacy-controlled action", kr: "복원 — 개인정보 보호 절차" },
   pb_reauth_failed: { mn: "Нэвтрэлт амжилтгүй", en: "Authentication failed", kr: "인증 실패" },
-  pb_reveal_start_failed: { mn: "Reveal эхлүүлж чадсангүй", en: "Could not start the reveal", kr: "공개를 시작할 수 없습니다" },
+  pb_reveal_start_failed: { mn: "Reveal эхлүүлж чадсангүй", en: "Could not start the reveal", kr: "복원을 시작할 수 없습니다" },
   pb_method_upload: { mn: "Зураг upload", en: "Upload photo", kr: "사진 업로드" },
   pb_method_upload_desc: { mn: "Хайх хүний зургийг оруулна", en: "Provide a photo of the person", kr: "찾을 사람의 사진을 올립니다" },
   pb_method_suspect_desc: { mn: "Бүртгэлтэй хүнээс сонгох", en: "Pick a registered person", kr: "등록된 사람 중 선택" },
@@ -1941,7 +1941,7 @@ export const T = {
   pb_method_detected_desc: { mn: "Олон сонгож болно", en: "Multiple allowed", kr: "여러 명 선택 가능" },
   pb_upload_label: { mn: "Хайх хүний зураг", en: "Photo of the person", kr: "찾을 사람의 사진" },
   pb_no_suspects: { mn: "Сэжигтэн бүртгэгдээгүй. /suspects хуудаснаас нэмнэ үү.", en: "No suspects registered. Add one on /suspects.", kr: "등록된 용의자가 없습니다. /suspects 페이지에서 추가하세요." },
-  pb_pick_many_hint: { mn: "Олон ID сонгож зэрэг reveal хийнэ үү", en: "Select several IDs to reveal them together", kr: "여러 ID를 선택해 한 번에 공개하세요" },
+  pb_pick_many_hint: { mn: "Олон ID сонгож зэрэг reveal хийнэ үү", en: "Select several IDs to reveal them together", kr: "여러 ID를 선택해 한 번에 복원하세요" },
   pb_threshold_hint: { mn: "Бага = илүү олон тааралт (false positive магадлал ↑) · Их = чанд тааралт", en: "Lower = more matches (higher false-positive risk) · Higher = stricter", kr: "낮음 = 더 많은 일치 (오탐 가능성 ↑) · 높음 = 엄격한 일치" },
   pb_window_start: { mn: "Эхлэх", en: "Start", kr: "시작" },
   pb_window_end: { mn: "Дуусах", en: "End", kr: "종료" },
@@ -1954,33 +1954,33 @@ export const T = {
   },
   pb_continue: { mn: "Үргэлжлүүлэх", en: "Continue", kr: "계속" },
   pb_selected_from_video: { mn: "Видеоноос сонгосон", en: "Selected from the video:", kr: "영상에서 선택됨:" },
-  pb_faces_will_reveal: { mn: "нүүр дээр reveal хийгдэнэ", en: "face(s) will be revealed", kr: "명의 얼굴이 공개됩니다" },
+  pb_faces_will_reveal: { mn: "нүүр дээр reveal хийгдэнэ", en: "face(s) will be revealed", kr: "명의 얼굴이 복원됩니다" },
   // Step 2 of the reveal modal, per factor. A password step-up opens only reveal
   // requests; an authenticator step-up opens every protected action — so only
   // the code note may say "you won't be asked again" without qualification.
-  pb_reauth_note: { mn: "Reveal хийх нь нууцлалын журамтай үйлдэл. Үргэлжлүүлэхийн тулд нууц үгээ дахин оруулна уу. Дараагийн 15 минутад reveal хүсэлт дахин асуухгүй.", en: "Revealing is a privacy-sensitive action. Re-enter your password to continue. Reveal requests won't ask again for 15 minutes.", kr: "공개는 개인정보 보호가 필요한 작업입니다. 계속하려면 비밀번호를 다시 입력하세요. 15분 동안 공개 요청 시 다시 묻지 않습니다." },
-  pb_reauth_note_totp: { mn: "Reveal хийх нь нууцлалын журамтай үйлдэл. Үргэлжлүүлэхийн тулд баталгаажуулах аппын 6 оронтой кодоо оруулна уу. Дараагийн 15 минутад дахин асуухгүй.", en: "Revealing is a privacy-sensitive action. Enter the 6-digit code from your authenticator app to continue. You won't be asked again for 15 minutes.", kr: "공개는 개인정보 보호가 필요한 작업입니다. 계속하려면 인증 앱의 6자리 코드를 입력하세요. 15분 동안 다시 묻지 않습니다." },
+  pb_reauth_note: { mn: "Reveal хийх нь нууцлалын журамтай үйлдэл. Үргэлжлүүлэхийн тулд нууц үгээ дахин оруулна уу. Дараагийн 15 минутад reveal хүсэлт дахин асуухгүй.", en: "Revealing is a privacy-sensitive action. Re-enter your password to continue. Reveal requests won't ask again for 15 minutes.", kr: "복원은 개인정보 보호가 필요한 작업입니다. 계속하려면 비밀번호를 다시 입력하세요. 15분 동안 복원 요청 시 다시 묻지 않습니다." },
+  pb_reauth_note_totp: { mn: "Reveal хийх нь нууцлалын журамтай үйлдэл. Үргэлжлүүлэхийн тулд баталгаажуулах аппын 6 оронтой кодоо оруулна уу. Дараагийн 15 минутад дахин асуухгүй.", en: "Revealing is a privacy-sensitive action. Enter the 6-digit code from your authenticator app to continue. You won't be asked again for 15 minutes.", kr: "복원은 개인정보 보호가 필요한 작업입니다. 계속하려면 인증 앱의 6자리 코드를 입력하세요. 15분 동안 다시 묻지 않습니다." },
   // Step 2 with a step-up from the last 15 minutes still live: nothing to type,
   // Confirm sends the request (it still waits for a second admin).
-  pb_reauth_note_fresh: { mn: "Сүүлийн 15 минутад баталгаажуулсан тул код, нууц үг дахин асуухгүй. Баталгаажуулбал энэ reveal хүсэлт 2 дахь админд батлуулахаар илгээгдэнэ.", en: "You verified within the last 15 minutes, so no code or password is needed. Confirm to send this reveal request to a second admin for approval.", kr: "최근 15분 이내에 인증했으므로 코드나 비밀번호를 다시 묻지 않습니다. 확인하면 이 공개 요청이 승인을 위해 두 번째 관리자에게 전송됩니다." },
+  pb_reauth_note_fresh: { mn: "Сүүлийн 15 минутад баталгаажуулсан тул код, нууц үг дахин асуухгүй. Баталгаажуулбал энэ reveal хүсэлт 2 дахь админд батлуулахаар илгээгдэнэ.", en: "You verified within the last 15 minutes, so no code or password is needed. Confirm to send this reveal request to a second admin for approval.", kr: "최근 15분 이내에 인증했으므로 코드나 비밀번호를 다시 묻지 않습니다. 확인하면 이 복원 요청이 승인을 위해 두 번째 관리자에게 전송됩니다." },
   pb_reauth_factor_label: { mn: "Баталгаажуулах арга", en: "Verify with", kr: "인증 방법" },
   pb_reauth_factor_totp: { mn: "Нэг удаагийн код", en: "Authenticator code", kr: "인증 앱 코드" },
   pb_awaiting_approval: { mn: "2 дахь админы баталгаажуулалт хүлээж байна", en: "Awaiting second-admin approval", kr: "두 번째 관리자의 승인 대기 중" },
-  pb_four_eyes_note: { mn: "4-eyes зарчим: нүүр илчлэхээс өмнө өөр нэг админ /reveal-approvals хуудаснаас энэ хүсэлтийг батлах ёстой. Батлагдсаны дараа ML автоматаар ажиллана.", en: "4-eyes principle: another admin must approve this request on /reveal-approvals before any face is revealed. ML runs automatically once approved.", kr: "4-eyes 원칙: 얼굴을 공개하기 전에 다른 관리자가 /reveal-approvals 페이지에서 이 요청을 승인해야 합니다. 승인되면 ML이 자동으로 실행됩니다." },
-  pb_processing: { mn: "Reveal боловсруулж байна…", en: "Processing reveal…", kr: "공개 처리 중…" },
+  pb_four_eyes_note: { mn: "4-eyes зарчим: нүүр илчлэхээс өмнө өөр нэг админ /reveal-approvals хуудаснаас энэ хүсэлтийг батлах ёстой. Батлагдсаны дараа ML автоматаар ажиллана.", en: "4-eyes principle: another admin must approve this request on /reveal-approvals before any face is revealed. ML runs automatically once approved.", kr: "4-eyes 원칙: 얼굴을 복원하기 전에 다른 관리자가 /reveal-approvals 페이지에서 이 요청을 승인해야 합니다. 승인되면 ML이 자동으로 실행됩니다." },
+  pb_processing: { mn: "Reveal боловсруулж байна…", en: "Processing reveal…", kr: "복원 처리 중…" },
   pb_processing_hint: { mn: "Frame бүрд нүүр detect → embedding → блюр харьцуулалт хийнэ", en: "Per frame: detect faces → embed → compare against the blur", kr: "프레임마다 얼굴 감지 → 임베딩 → 블러 비교" },
-  pb_reveal_success: { mn: "Reveal амжилттай!", en: "Reveal complete!", kr: "공개 완료!" },
+  pb_reveal_success: { mn: "Reveal амжилттай!", en: "Reveal complete!", kr: "복원 완료!" },
   pb_reveal_success_desc: { mn: "Зөвхөн сонгосон хүний нүүр илэрхий, бусад нь blur-тэй хэвээр", en: "Only the selected person is visible; everyone else stays blurred", kr: "선택한 사람만 보이고 나머지는 블러 상태로 유지됩니다" },
-  pb_reveal_failed: { mn: "Reveal амжилтгүй", en: "Reveal failed", kr: "공개 실패" },
+  pb_reveal_failed: { mn: "Reveal амжилтгүй", en: "Reveal failed", kr: "복원 실패" },
   // Short mn labels: the four pills share one row on a 390 px phone.
   pb_step_pick: { mn: "1. Сонгох", en: "1. Pick person", kr: "1. 대상 선택" },
   pb_step_auth: { mn: "2. Нэвтрэлт", en: "2. Auth", kr: "2. 인증" },
   pb_step_process: { mn: "3. Явц", en: "3. Process", kr: "3. 처리" },
   pb_step_done: { mn: "4. Дууссан", en: "4. Done", kr: "4. 완료" },
   pb_masked_label: { mn: "Mask хийсэн (эх бичлэг)", en: "Masked (original)", kr: "마스킹됨 (원본)" },
-  pb_revealed_label: { mn: "Илчилсэн", en: "Revealed", kr: "공개됨" },
-  pb_authority_director_hint: { mn: "Захирал — бүх нүүрийг reveal хийх эрхтэй (chain level 0)", en: "Director — may reveal every face (chain level 0)", kr: "디렉터 — 모든 얼굴을 공개할 수 있음 (chain level 0)" },
-  pb_authority_level: { mn: "Reveal эрх", en: "Reveal authority", kr: "공개 권한" },
+  pb_revealed_label: { mn: "Илчилсэн", en: "Revealed", kr: "복원됨" },
+  pb_authority_director_hint: { mn: "Захирал — бүх нүүрийг reveal хийх эрхтэй (chain level 0)", en: "Director — may reveal every face (chain level 0)", kr: "디렉터 — 모든 얼굴을 복원할 수 있음 (chain level 0)" },
+  pb_authority_level: { mn: "Reveal эрх", en: "Reveal authority", kr: "복원 권한" },
   pb_authority_min_chain: { mn: "unseal хийх нүүрний chain_index доод хязгаар:", en: "minimum chain_index to unseal:", kr: "unseal 가능한 최소 chain_index:" },
   pb_level: { mn: "Түвшин", en: "Level", kr: "레벨" },
   // settings
@@ -2028,7 +2028,7 @@ export const T = {
   set_erase_li_profile: { mn: "Профайл устгагдана", en: "Your profile is deleted", kr: "프로필이 삭제됩니다" },
   set_erase_li_auth: { mn: "Нэвтрэх бүртгэл устгагдана (дахин нэвтрэх боломжгүй)", en: "Your login is deleted (you can no longer sign in)", kr: "로그인 계정이 삭제됩니다 (더 이상 로그인 불가)" },
   set_erase_li_audit: { mn: "Audit log хадгалагдана — гэхдээ user_id NULL болж anonymise хийгдэнэ", en: "Audit log entries are kept but anonymised (user_id set to NULL)", kr: "감사 로그는 보존되지만 익명화됩니다 (user_id → NULL)" },
-  set_erase_li_labels: { mn: "Таны өгсөн шошго болон reveal job-ууд хадгалагдаж, холбоос нь NULL болно", en: "Your labels and reveal jobs are kept with the reference set to NULL", kr: "라벨과 공개 작업은 보존되며 참조는 NULL로 설정됩니다" },
+  set_erase_li_labels: { mn: "Таны өгсөн шошго болон reveal job-ууд хадгалагдаж, холбоос нь NULL болно", en: "Your labels and reveal jobs are kept with the reference set to NULL", kr: "라벨과 복원 작업은 보존되며 참조는 NULL로 설정됩니다" },
   set_erase_li_perms: { mn: "Камерын бүх эрх цуцлагдана", en: "All camera permissions are revoked", kr: "모든 카메라 권한이 취소됩니다" },
   set_erase_li_last_admin: { mn: "Хэрэв та сүүлчийн admin бол өөр admin томилох хүртэл устгах боломжгүй.", en: "If you are the last admin, deletion is blocked until another admin is appointed.", kr: "마지막 관리자인 경우 다른 관리자를 지정할 때까지 삭제할 수 없습니다." },
   set_erase_email_label: { mn: "Имэйл (баталгаа)", en: "Email (for confirmation)", kr: "이메일 (확인용)" },
@@ -2077,7 +2077,7 @@ export const T = {
   wh_url_placeholder: { mn: "https://hooks.slack.com/… эсвэл https://discord.com/api/webhooks/…", en: "https://hooks.slack.com/… or https://discord.com/api/webhooks/…", kr: "https://hooks.slack.com/… 또는 https://discord.com/api/webhooks/…" },
   wh_events_label: { mn: "Илгээх event-ууд", en: "Events to send", kr: "전송할 이벤트" },
   wh_ev_alert_created: { mn: "Шинэ alert үүсэх", en: "New alert created", kr: "새 알림 생성" },
-  wh_ev_reveal_completed: { mn: "Reveal job дуусах", en: "Reveal job completed", kr: "공개 작업 완료" },
+  wh_ev_reveal_completed: { mn: "Reveal job дуусах", en: "Reveal job completed", kr: "복원 작업 완료" },
   wh_ev_system_health: { mn: "System health алдаа", en: "System health failure", kr: "시스템 상태 오류" },
   wh_ev_audit_critical: { mn: "Чухал аудит үйлдэл", en: "Critical audit action", kr: "중요 감사 작업" },
   wh_col_events: { mn: "Event-ууд", en: "Events", kr: "이벤트" },
@@ -2092,7 +2092,7 @@ export const T = {
   wh_err_url_private: { mn: "URL нь дотоод / private host руу заасан байна (SSRF хамгаалалт)", en: "URL points to a private / internal host (blocked for SSRF)", kr: "URL이 사설 / 내부 호스트를 가리킵니다 (SSRF 차단)" },
   wh_err_create: { mn: "Webhook үүсгэж чадсангүй", en: "Could not create webhook", kr: "웹훅을 생성할 수 없습니다" },
   // ── notifications: reveal requests, ML uptime ──
-  wh_ev_reveal_requested: { mn: "Reveal хүсэлт ирэх (4-eyes зөвшөөрөл хүлээж буй)", en: "Reveal request awaiting 4-eyes approval", kr: "공개 요청 접수 (4-eyes 승인 대기)" },
+  wh_ev_reveal_requested: { mn: "Reveal хүсэлт ирэх (4-eyes зөвшөөрөл хүлээж буй)", en: "Reveal request awaiting 4-eyes approval", kr: "복원 요청 접수 (4-eyes 승인 대기)" },
   // ── cameras: demo type + dialog + grid focus ──
   camd_title_add: { mn: "Камер нэмэх", en: "Add camera", kr: "카메라 추가" },
   camd_title_edit: { mn: "Камер засах", en: "Edit camera", kr: "카메라 수정" },
@@ -2501,7 +2501,7 @@ export const T = {
   jobs_stat_waiting: { mn: "зөвшөөрөл хүлээж буй", en: "awaiting approval", kr: "승인 대기" },
   jobs_stat_active: { mn: "идэвхтэй", en: "active", kr: "진행 중" },
   jobs_stat_finished: { mn: "дууссан", en: "finished", kr: "완료" },
-  jobs_empty: { mn: "Одоогоор ил болгох ажил байхгүй", en: "No reveal jobs yet", kr: "아직 공개 작업이 없습니다" },
+  jobs_empty: { mn: "Одоогоор ил болгох ажил байхгүй", en: "No reveal jobs yet", kr: "아직 복원 작업이 없습니다" },
   jobs_waiting_title: { mn: "Хоёр дахь админы зөвшөөрөл хүлээж байна", en: "Awaiting four-eyes approval", kr: "4-eyes 승인 대기 중" },
   jobs_active_title: { mn: "Идэвхтэй ажлууд", en: "Active jobs", kr: "진행 중인 작업" },
   jobs_col_id: { mn: "Ажлын дугаар", en: "Job ID", kr: "작업 ID" },
@@ -2578,8 +2578,8 @@ export const T = {
   ret_res_faces: { mn: "Илрүүлсэн царайнууд", en: "Detected faces", kr: "검출된 얼굴" },
   ret_res_alerts: { mn: "Сэрэмжлүүлгүүд", en: "Alerts", kr: "알림" },
   ret_res_audit_log: { mn: "Аудит лог", en: "Audit log", kr: "감사 로그" },
-  ret_res_reveal_jobs: { mn: "Ил болгох ажлууд", en: "Reveal jobs", kr: "공개 작업" },
-  ret_res_reveal_outputs: { mn: "Ил болгосон файлууд", en: "Reveal outputs", kr: "공개 결과 파일" },
+  ret_res_reveal_jobs: { mn: "Ил болгох ажлууд", en: "Reveal jobs", kr: "복원 작업" },
+  ret_res_reveal_outputs: { mn: "Ил болгосон файлууд", en: "Reveal outputs", kr: "복원 결과 파일" },
   ret_res_edge_ingest_events: { mn: "Edge хүргэлтийн бүртгэл", en: "Edge delivery records", kr: "엣지 전송 기록" },
   ret_legal_hold: { mn: "хуулийн хориг", en: "legal hold", kr: "법적 보존" },
   ret_note: {
@@ -2598,7 +2598,7 @@ export const T = {
   users_reveal_level_hint: {
     mn: "Ил болгох эрх (ADR 0009): 0 = захирал (бүх нүүр), N = зөвхөн chain_index ≥ N",
     en: "Reveal authority (ADR 0009): 0 = director (every face), N = only chain_index ≥ N",
-    kr: "공개 권한 (ADR 0009): 0 = 디렉터(모든 얼굴), N = chain_index ≥ N만",
+    kr: "복원 권한 (ADR 0009): 0 = 디렉터(모든 얼굴), N = chain_index ≥ N만",
   },
   users_role_viewer_opt: { mn: "Viewer (зөвхөн харах)", en: "Viewer (read-only)", kr: "뷰어 (읽기 전용)" },
   users_role_auditor_opt: { mn: "Auditor (зөвхөн аудит лог)", en: "Auditor (audit log only)", kr: "감사자 (감사 로그 전용)" },
@@ -2666,7 +2666,7 @@ export const T = {
   suspect_pipeline_note: {
     mn: "ArcFace embedding · ML үйлчилгээ · нууцлалын түвшин → далдлалтын хүч ба ил болгох урсгал",
     en: "ArcFace embedding · ML service · privacy tier → mask strength and reveal flow",
-    kr: "ArcFace 임베딩 · ML 서비스 · 개인정보 등급 → 마스킹 강도 및 공개 절차",
+    kr: "ArcFace 임베딩 · ML 서비스 · 개인정보 등급 → 마스킹 강도 및 복원 절차",
   },
   suspect_no_image: { mn: "зураг байхгүй", en: "no image", kr: "이미지 없음" },
   alert_no_screenshot: { mn: "агшин зураг байхгүй", en: "no screenshot", kr: "스크린샷 없음" },
@@ -2727,7 +2727,7 @@ export const T = {
   zk_subtitle: {
     mn: "Царай ил болгох зөвшөөрлийг нууцлал хамгаалсан ZK протоколоор баталгаажуулах туршилт",
     en: "A ZK proof protocol for privacy-preserving reveal authorisation",
-    kr: "공개 승인을 프라이버시 보호 방식으로 검증하는 영지식 증명 프로토콜 실험",
+    kr: "복원 승인을 프라이버시 보호 방식으로 검증하는 영지식 증명 프로토콜 실험",
   },
   dp_title: { mn: "Дифференциал нууцлал", en: "Differential privacy", kr: "차등 프라이버시" },
   dp_subtitle: {
@@ -2863,7 +2863,7 @@ export const T = {
   pb_reveal_err_rate: {
     mn: "Хэт олон reveal хүсэлт — түр хүлээгээд дахин оролдоно уу",
     en: "Too many reveal requests — wait a moment and try again",
-    kr: "공개 요청이 너무 많습니다 — 잠시 후 다시 시도하세요",
+    kr: "복원 요청이 너무 많습니다 — 잠시 후 다시 시도하세요",
   },
   pb_reveal_err_reason: {
     mn: "Шалтгаан 10–1000 тэмдэгт байх ёстой",
@@ -2878,13 +2878,13 @@ export const T = {
   pb_reveal_err_duration: {
     mn: "Бичлэгийн урт тодорхойгүй тул цагаар хязгаарласан reveal хийх боломжгүй",
     en: "The recording length is unknown, so a time-bounded reveal is not possible",
-    kr: "녹화 길이를 알 수 없어 시간 제한 공개를 할 수 없습니다",
+    kr: "녹화 길이를 알 수 없어 시간 제한 복원을 할 수 없습니다",
   },
   pb_reveal_err_not_found: { mn: "Бичлэг эсвэл зорилт олдсонгүй", en: "Recording or target not found", kr: "녹화 또는 대상을 찾을 수 없음" },
   pb_reveal_err_no_original: {
     mn: "Энэ бичлэгт эх хувь үлдээгүй — reveal боломжгүй",
     en: "This recording has no original left — reveal is not possible",
-    kr: "이 녹화에는 원본이 없어 공개할 수 없습니다",
+    kr: "이 녹화에는 원본이 없어 복원할 수 없습니다",
   },
   pb_reveal_err_photo: {
     mn: "2 MB хүртэлх JPEG, PNG эсвэл WebP зураг оруулна уу",
@@ -2927,7 +2927,7 @@ export const T = {
   pb_privacy_spans_desc: {
     mn: "Эдгээр хэсэгт нүүр танигдаагүй бөгөөд reveal хийх боломжгүй (маск хэвээр үлдэнэ).",
     en: "Faces in these parts were not identified and cannot be revealed (they stay masked).",
-    kr: "이 구간의 얼굴은 식별되지 않았으며 공개할 수 없습니다(마스킹 유지).",
+    kr: "이 구간의 얼굴은 식별되지 않았으며 복원할 수 없습니다(마스킹 유지).",
   },
   pb_privacy_until_end: { mn: "төгсгөл хүртэл", en: "until the end", kr: "끝까지" },
   pb_privacy_fail_closed: {
@@ -2944,18 +2944,18 @@ export const T = {
   privacy_mode_badge_title: {
     mn: "Нууцлалын горимд: нүүр таних, сэрэмжлүүлэг унтарсан, энэ үеийн бичлэгийг ил болгохгүй. Хуваарь эсвэл зөвшөөрлийн шаардлага үүнийг идэвхжүүлж болно. Маск идэвхтэй.",
     en: "Privacy mode: no face recognition or alerts, and footage captured now cannot be revealed. A schedule or pending consent requirement can activate it. Masking stays on.",
-    kr: "프라이버시 모드: 얼굴 인식과 알림이 꺼지고 지금 촬영되는 영상은 공개할 수 없습니다. 일정 또는 동의 요구로 활성화될 수 있습니다. 마스킹은 유지됩니다.",
+    kr: "프라이버시 모드: 얼굴 인식과 알림이 꺼지고 지금 촬영되는 영상은 복원할 수 없습니다. 일정 또는 동의 요구로 활성화될 수 있습니다. 마스킹은 유지됩니다.",
   },
   privacy_mode_badge_fail_closed: { mn: "Таних түр зогссон", en: "Recognition paused", kr: "인식 일시 중지" },
   privacy_mode_badge_fail_closed_title: {
     mn: "ML үйлчилгээ энэ камерын нууцлалын хуваарийг уншиж чадахгүй байгаа тул хаалттай горимд орсон: нүүр таних, сэрэмжлүүлэг унтарсан, энэ үеийн бичлэг хамгаалагдсан (хэзээ ч ил болгохгүй). Энэ нь хуваарийн цонх биш, тасалдал юм. Маск идэвхтэй.",
     en: "The ML service cannot read this camera's privacy schedule, so it fails closed: no face recognition or alerts, and footage captured now is recorded as protected (never revealable). This is an outage, not a schedule window. Masking stays on.",
-    kr: "ML 서비스가 이 카메라의 프라이버시 일정을 읽을 수 없어 안전 모드로 전환했습니다: 얼굴 인식과 알림이 꺼지고 지금 촬영되는 영상은 보호 대상으로 기록됩니다(절대 공개 불가). 일정의 시간대가 아니라 장애입니다. 마스킹은 유지됩니다.",
+    kr: "ML 서비스가 이 카메라의 프라이버시 일정을 읽을 수 없어 안전 모드로 전환했습니다: 얼굴 인식과 알림이 꺼지고 지금 촬영되는 영상은 보호 대상으로 기록됩니다(절대 복원 불가). 일정의 시간대가 아니라 장애입니다. 마스킹은 유지됩니다.",
   },
   privacy_mode_legend: {
     mn: "Нууцлалын горим: нүүр таних, нүүр хадгалах, сэрэмжлүүлэг байхгүй, тэр үед бичигдсэн бичлэгийг хэзээ ч ил болгохгүй. Нүүр аль ч горимд маскласан.",
     en: "Privacy mode: no face recognition, stored faces or alerts, and footage captured then can never be revealed. Faces stay masked in every mode.",
-    kr: "프라이버시 모드: 얼굴 인식·얼굴 저장·알림이 없으며 그때 촬영된 영상은 절대 공개할 수 없습니다. 얼굴은 모든 모드에서 마스킹됩니다.",
+    kr: "프라이버시 모드: 얼굴 인식·얼굴 저장·알림이 없으며 그때 촬영된 영상은 절대 복원할 수 없습니다. 얼굴은 모든 모드에서 마스킹됩니다.",
   },
   privacy_mode_legend_fail_closed: {
     mn: "«Таних түр зогссон» нь хуваарь уншигдаагүй (тасалдал) гэсэн үг, цонх биш.",
@@ -2990,17 +2990,17 @@ export const T = {
   pb_privacy_schedule_desc: {
     mn: "Камерын нууцлалын хуваарь эдгээр хэсгийг (цонх бүрийн эргэн тойронд 60 секундын зайтай) хамардаг тул reveal тэдгээрийг маскласан хэвээр үлдээнэ — стандарт горимд бичигдсэн бичлэгийг ч. Цонх байгаа л бол ийм байна: сулруулбал (TOTP) дахин reveal хийх боломжтой болно.",
     en: "The camera's privacy schedule covers these stretches (including a 60-second margin around each window), so a reveal keeps them masked — even footage captured in standard mode. This lasts while the window exists: loosening it (TOTP step-up) releases them.",
-    kr: "카메라의 프라이버시 일정이 이 구간(각 시간대 앞뒤 60초 여유 포함)을 포함하므로 공개 시 마스킹된 상태로 남습니다 — 표준 모드로 촬영된 영상도 마찬가지입니다. 시간대가 존재하는 동안 유지되며, 완화하면(TOTP 재인증) 다시 공개할 수 있습니다.",
+    kr: "카메라의 프라이버시 일정이 이 구간(각 시간대 앞뒤 60초 여유 포함)을 포함하므로 복원 시 마스킹된 상태로 남습니다 — 표준 모드로 촬영된 영상도 마찬가지입니다. 시간대가 존재하는 동안 유지되며, 완화하면(TOTP 재인증) 다시 복원할 수 있습니다.",
   },
   pb_reveal_privacy_blocked_spans: {
     mn: "Сонгосон хугацаа бүхэлдээ нууцлалын горимд бичигдсэн — хэзээ ч reveal хийгдэхгүй. Зөвшөөрөл авсны дараа ч татгалзах тул хүсэлт илгээгдэхгүй.",
     en: "The whole selected range was captured in privacy mode — it can never be revealed. The job would refuse it after approval, so the request is not sent.",
-    kr: "선택한 구간 전체가 프라이버시 모드로 촬영되어 절대 공개할 수 없습니다. 승인 후에도 거부되므로 요청을 보내지 않습니다.",
+    kr: "선택한 구간 전체가 프라이버시 모드로 촬영되어 절대 복원할 수 없습니다. 승인 후에도 거부되므로 요청을 보내지 않습니다.",
   },
   pb_reveal_privacy_blocked_schedule: {
     mn: "Камерын одоогийн нууцлалын хуваарь сонгосон хугацааг бүхэлд нь хамардаг тул reveal ажил зөвшөөрлийн дараа татгалзана. Өөр хугацаа сонгох эсвэл эхлээд хуваарийг сулруулна уу (TOTP).",
     en: "The camera's current privacy schedule covers the whole selected range, so the reveal job would refuse it after approval. Pick another range, or loosen the schedule first (TOTP step-up).",
-    kr: "카메라의 현재 프라이버시 일정이 선택한 구간 전체를 포함하므로 승인 후 공개 작업이 거부됩니다. 다른 구간을 선택하거나 먼저 일정을 완화하세요(TOTP 재인증).",
+    kr: "카메라의 현재 프라이버시 일정이 선택한 구간 전체를 포함하므로 승인 후 복원 작업이 거부됩니다. 다른 구간을 선택하거나 먼저 일정을 완화하세요(TOTP 재인증).",
   },
   pb_reveal_privacy_partial: {
     mn: "Сонгосон хугацааны зарим хэсэг нууцлалын горимд бичигдсэн эсвэл камерын хуваарьт хамрагдсан — гаралтад маскласан хэвээр үлдэнэ.",
@@ -3010,32 +3010,32 @@ export const T = {
   reveal_err_privacy_unavailable: {
     mn: "Нууцлалын хуваарь уншигдаагүй тул нүүр тайлах ажил зогссон (юу ч тайлагдаагүй). Өгөгдлийн сангийн холболт сэргэсний дараа дахин оролдоно уу.",
     en: "The privacy schedule could not be read, so the reveal was stopped (nothing was decrypted). Retry once the database connection is back.",
-    kr: "프라이버시 일정을 읽지 못해 공개가 중지되었습니다(아무것도 복호화되지 않음). 데이터베이스 연결이 복구되면 다시 시도하세요.",
+    kr: "프라이버시 일정을 읽지 못해 복원이 중지되었습니다(아무것도 복호화되지 않음). 데이터베이스 연결이 복구되면 다시 시도하세요.",
   },
   reveal_err_privacy_rules_unavailable: {
     mn: "Нууцлалын бүс уншигдаагүй тул нүүр тайлах ажил зогссон. Өгөгдлийн сангийн холболт сэргэсний дараа дахин оролдоно уу.",
     en: "Privacy zones could not be read, so the reveal was stopped. Retry once the database connection is back.",
-    kr: "프라이버시 구역을 읽지 못해 공개가 중지되었습니다. 데이터베이스 연결이 복구되면 다시 시도하세요.",
+    kr: "프라이버시 구역을 읽지 못해 복원이 중지되었습니다. 데이터베이스 연결이 복구되면 다시 시도하세요.",
   },
   reveal_err_privacy_whole_recording: {
     mn: "Бичлэг бүхэлдээ нууцлалын горимд бичигдсэн — нүүрийг хэзээ ч тайлахгүй.",
     en: "The whole recording was captured in privacy mode — it can never be revealed.",
-    kr: "녹화 전체가 프라이버시 모드로 촬영되어 절대 공개할 수 없습니다.",
+    kr: "녹화 전체가 프라이버시 모드로 촬영되어 절대 복원할 수 없습니다.",
   },
   reveal_err_privacy_whole_range: {
     mn: "Сонгосон хугацаа бүхэлдээ нууцлалын горимд бичигдсэн — нүүрийг хэзээ ч тайлахгүй.",
     en: "The selected time range was captured entirely in privacy mode — it can never be revealed.",
-    kr: "선택한 시간 구간 전체가 프라이버시 모드로 촬영되어 절대 공개할 수 없습니다.",
+    kr: "선택한 시간 구간 전체가 프라이버시 모드로 촬영되어 절대 복원할 수 없습니다.",
   },
   reveal_err_privacy_schedule_whole_recording: {
     mn: "Камерын одоогийн нууцлалын хуваарь бичлэгийг бүхэлд нь хамардаг тул нүүр тайлагдаагүй. Тэр цонхыг сулруулбал (TOTP) л дахин тайлах боломжтой болно.",
     en: "The camera's current privacy schedule covers the whole recording, so it was not revealed. It becomes revealable again only if that window is loosened (TOTP step-up).",
-    kr: "카메라의 현재 프라이버시 일정이 녹화 전체를 포함하므로 공개되지 않았습니다. 해당 시간대를 완화해야만(TOTP 재인증) 다시 공개할 수 있습니다.",
+    kr: "카메라의 현재 프라이버시 일정이 녹화 전체를 포함하므로 복원되지 않았습니다. 해당 시간대를 완화해야만(TOTP 재인증) 다시 복원할 수 있습니다.",
   },
   reveal_err_privacy_schedule_whole_range: {
     mn: "Камерын одоогийн нууцлалын хуваарь сонгосон хугацааг бүхэлд нь хамардаг тул нүүр тайлагдаагүй. Тэр цонхыг сулруулбал (TOTP) л дахин тайлах боломжтой болно.",
     en: "The camera's current privacy schedule covers the whole selected range, so it was not revealed. It becomes revealable again only if that window is loosened (TOTP step-up).",
-    kr: "카메라의 현재 프라이버시 일정이 선택한 구간 전체를 포함하므로 공개되지 않았습니다. 해당 시간대를 완화해야만(TOTP 재인증) 다시 공개할 수 있습니다.",
+    kr: "카메라의 현재 프라이버시 일정이 선택한 구간 전체를 포함하므로 복원되지 않았습니다. 해당 시간대를 완화해야만(TOTP 재인증) 다시 복원할 수 있습니다.",
   },
   // visual-qa A
   schedule_stepup_reason: {
@@ -3057,33 +3057,33 @@ export const T = {
   rec_original_kept_withheld: {
     mn: "Хадгалагдсан · reveal хийх боломжгүй (нууцлалын горим)",
     en: "Kept · reveal withheld (privacy mode)",
-    kr: "보존됨 · 공개 불가 (프라이버시 모드)",
+    kr: "보존됨 · 복원 불가 (프라이버시 모드)",
   },
   rec_original_kept_admin_only: {
     mn: "Хадгалагдсан · reveal-ийг зөвхөн админ хийнэ",
     en: "Kept · reveal is admin-only",
-    kr: "보존됨 · 공개는 관리자만 가능",
+    kr: "보존됨 · 복원은 관리자만 가능",
   },
   pb_reveal_withheld_hint: {
     mn: "Энэ бичлэг бүхэлдээ нууцлалаар хамгаалагдсан тул reveal хүсэлт илгээх боломжгүй.",
     en: "This whole recording is protected by privacy mode, so reveal requests for it cannot be sent.",
-    kr: "이 녹화 전체가 프라이버시 모드로 보호되어 공개 요청을 보낼 수 없습니다.",
+    kr: "이 녹화 전체가 프라이버시 모드로 보호되어 복원 요청을 보낼 수 없습니다.",
   },
   pb_reveal_privacy_hint: {
     mn: "Энэ бичлэгийн зарим хэсэг reveal хийсэн ч маскласан хэвээр үлдэнэ.",
     en: "Parts of this recording stay masked in any reveal.",
-    kr: "이 녹화의 일부 구간은 공개하더라도 마스킹된 상태로 남습니다.",
+    kr: "이 녹화의 일부 구간은 복원하더라도 마스킹된 상태로 남습니다.",
   },
   pb_privacy_see_details: { mn: "Дэлгэрэнгүй", en: "Details", kr: "자세히" },
   pb_reveal_privacy_blocked_spans_recording: {
     mn: "Бичлэг бүхэлдээ нууцлалын горимд бичигдсэн — хэзээ ч reveal хийгдэхгүй. Зөвшөөрөл авсны дараа ч татгалзах тул хүсэлт илгээгдэхгүй.",
     en: "The whole recording was captured in privacy mode — it can never be revealed. The job would refuse it after approval, so the request is not sent.",
-    kr: "녹화 전체가 프라이버시 모드로 촬영되어 절대 공개할 수 없습니다. 승인 후에도 거부되므로 요청을 보내지 않습니다.",
+    kr: "녹화 전체가 프라이버시 모드로 촬영되어 절대 복원할 수 없습니다. 승인 후에도 거부되므로 요청을 보내지 않습니다.",
   },
   pb_reveal_privacy_blocked_schedule_recording: {
     mn: "Камерын одоогийн нууцлалын хуваарь бичлэгийг бүхэлд нь хамардаг тул reveal ажил зөвшөөрлийн дараа татгалзана. Эхлээд хуваарийг сулруулна уу (TOTP).",
     en: "The camera's current privacy schedule covers the whole recording, so the reveal job would refuse it after approval. Loosen the schedule first (TOTP step-up).",
-    kr: "카메라의 현재 프라이버시 일정이 녹화 전체를 포함하므로 승인 후 공개 작업이 거부됩니다. 먼저 일정을 완화하세요(TOTP 재인증).",
+    kr: "카메라의 현재 프라이버시 일정이 녹화 전체를 포함하므로 승인 후 복원 작업이 거부됩니다. 먼저 일정을 완화하세요(TOTP 재인증).",
   },
   pb_reveal_privacy_partial_recording: {
     mn: "Энэ бичлэгийн зарим хэсэг нууцлалын горимд бичигдсэн эсвэл камерын хуваарьт хамрагдсан — гаралтад маскласан хэвээр үлдэнэ.",
@@ -3160,12 +3160,12 @@ export const T = {
   pb_continue_need_reason: {
     mn: "Үргэлжлүүлэхийн тулд ил гаргах үндэслэлээ бичнэ үү — хамгийн багадаа {min} тэмдэгт (одоо {n}).",
     en: "To continue, write the reason for this reveal — at least {min} characters (now {n}).",
-    kr: "계속하려면 공개 사유를 입력하세요 — 최소 {min}자 (현재 {n}자).",
+    kr: "계속하려면 복원 사유를 입력하세요 — 최소 {min}자 (현재 {n}자).",
   },
   pb_continue_need_target: {
     mn: "Үргэлжлүүлэхийн тулд хэнийг ил гаргахаа сонгоно уу: зураг оруулах, сэжигтэн эсвэл илрүүлсэн нүүр.",
     en: "To continue, choose who to reveal: upload a photo, pick a suspect or select a detected face.",
-    kr: "계속하려면 공개할 사람을 선택하세요: 사진 업로드, 용의자 또는 검출된 얼굴.",
+    kr: "계속하려면 복원할 사람을 선택하세요: 사진 업로드, 용의자 또는 검출된 얼굴.",
   },
   // Super admin's reveal without a second admin (owner decision 2026-09-30,
   // ADR 0003 amendment). The server decides; these only say what it decided.
@@ -3182,12 +3182,12 @@ export const T = {
   pb_reauth_note_fresh_self: {
     mn: "Сүүлийн 15 минутад баталгаажуулах кодоо оруулсан тул дахин асуухгүй. Баталгаажуулбал энэ нүүр тайлах ажил шууд эхэлнэ — өөр админы зөвшөөрөл шаардлагагүй.",
     en: "You entered your authenticator code within the last 15 minutes, so it is not needed again. Confirm to start this reveal now — no second admin's approval is needed.",
-    kr: "최근 15분 이내에 인증 앱 코드를 입력했으므로 다시 묻지 않습니다. 확인하면 이 공개가 바로 시작됩니다 — 다른 관리자의 승인은 필요하지 않습니다.",
+    kr: "최근 15분 이내에 인증 앱 코드를 입력했으므로 다시 묻지 않습니다. 확인하면 이 복원이 바로 시작됩니다 — 다른 관리자의 승인은 필요하지 않습니다.",
   },
   pb_reveal_err_reauth_totp: {
     mn: "Өөр админы зөвшөөрөлгүй нүүр тайлахад баталгаажуулах аппын код шаардлагатай — кодоо оруулна уу",
     en: "A reveal without second-admin approval needs your authenticator code — enter it to continue",
-    kr: "다른 관리자 승인 없는 공개에는 인증 앱 코드가 필요합니다 — 코드를 입력하세요",
+    kr: "다른 관리자 승인 없는 복원에는 인증 앱 코드가 필요합니다 — 코드를 입력하세요",
   },
   pb_reveal_self_running: {
     mn: "Та өөрөө баталсан (супер админ) — бусад админд мэдэгдсэн.",
@@ -3202,7 +3202,7 @@ export const T = {
   pb_reveal_err_unconfirmed: {
     mn: "Нүүр тайлах ажил үүссэн эсэхийг баталгаажуулж чадсангүй — ажиллаж магадгүй. Дахин илгээхээсээ өмнө ажлын дарааллыг шалгана уу. Бусад админд мэдэгдсэн.",
     en: "Could not confirm whether the reveal job was created — it may still run. Check the jobs list before submitting again. The other admins have been notified.",
-    kr: "공개 작업이 생성되었는지 확인할 수 없습니다 — 실행될 수도 있습니다. 다시 제출하기 전에 작업 큐를 확인하세요. 다른 관리자에게 알림이 전송되었습니다.",
+    kr: "복원 작업이 생성되었는지 확인할 수 없습니다 — 실행될 수도 있습니다. 다시 제출하기 전에 작업 큐를 확인하세요. 다른 관리자에게 알림이 전송되었습니다.",
   },
   reveal_self_approved_hint: {
     mn: "Өөр админы зөвшөөрөлгүйгээр ажилласан — эзэмшигчийн шийдвэр (ADR 0003-ын нэмэлт).",
