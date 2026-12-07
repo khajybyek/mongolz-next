@@ -4,6 +4,7 @@ import { mlActiveCameras } from "@/lib/ml-client";
 import { failClosedCameraIds, privateCameraIds } from "@/lib/privacy-schedule";
 import type { CameraLivenessStatus } from "@/lib/database.types";
 import { loadLiveAllowed } from "@/lib/live-access";
+import { loadNoCameraShared } from "@/lib/camera-visibility";
 import { WallView } from "./wall-view";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +39,8 @@ export default async function WallPage() {
   const { user, profile } = await requireUser();
   const isAdmin = profile.role === "admin";
   // camera_health() is operator-aware: admins get every camera, viewers
-  // only those user_can_see_camera() allows; auditors get 42501 (and the
+  // only those shared with them (user_can_see_camera(), default-deny since
+  // migration 20261207100000); auditors get 42501 (and the
   // middleware keeps them on /audit anyway — no page-level redirect here,
   // the kiosk host rewrites every path to /wall and would loop).
   const isOperator = isAdmin || profile.role === "viewer";
@@ -136,11 +138,14 @@ export default async function WallPage() {
   const activeIds = (active ?? []).map((a) => a.camera_id).filter((id) => enabledIds.has(id));
   const privateIds = privateCameraIds(active ?? [], enabledIds);
   const failClosedIds = failClosedCameraIds(active ?? [], enabledIds);
+  // An empty wall for a viewer nobody has shared a camera with says so.
+  const noneShared = cameras.length === 0 && isOperator && (await loadNoCameraShared(supabase, profile.role));
 
   return (
     <WallView
       cameras={cameras}
       isAdmin={isAdmin}
+      noneShared={noneShared}
       activeIds={activeIds}
       privateIds={privateIds}
       failClosedIds={failClosedIds}

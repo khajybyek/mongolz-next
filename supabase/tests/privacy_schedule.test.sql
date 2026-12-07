@@ -31,6 +31,7 @@ declare
   cam_missing uuid := gen_random_uuid();  -- vector 7: no cameras row
   admin        uuid := gen_random_uuid();
   totp_admin   uuid := gen_random_uuid();
+  totp_session uuid := gen_random_uuid();
   viewer       uuid := gen_random_uuid();
   other_viewer uuid := gen_random_uuid();
   auditor      uuid := gen_random_uuid();
@@ -111,6 +112,11 @@ begin
   update public.profiles set role='admin', totp_enabled=true where id=totp_admin;
   update public.profiles set role='viewer', totp_enabled=false where id in (viewer,other_viewer);
   update public.profiles set role='auditor', totp_enabled=false where id=auditor;
+  -- The TOTP admin's session is bound, as the app binds every session it
+  -- mints after the second factor (private.mfa_ok() refuses an end-user
+  -- token of a TOTP profile without a bound session_id since 20261207110000).
+  insert into auth.sessions(id,user_id,created_at,updated_at) values (totp_session,totp_admin,now(),now());
+  insert into private.mfa_sessions(session_id,user_id,method) values (totp_session,totp_admin,'totp');
 
   insert into public.recordings(
     id,filename,storage_path,duration_sec,camera_id,camera_name,started_at,capture_status
@@ -130,6 +136,7 @@ begin
   perform set_config('mongolz_test.cam_day', cam_day::text, true);
   perform set_config('mongolz_test.admin', admin::text, true);
   perform set_config('mongolz_test.totp_admin', totp_admin::text, true);
+  perform set_config('mongolz_test.totp_session', totp_session::text, true);
   perform set_config('mongolz_test.viewer', viewer::text, true);
   perform set_config('mongolz_test.other_viewer', other_viewer::text, true);
   perform set_config('mongolz_test.auditor', auditor::text, true);
@@ -544,7 +551,10 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- recording_privacy_spans read policy: whoever can see the recording sees its
--- spans; nobody else does.
+-- spans; nobody else does. Camera visibility is default-deny since
+-- 20261207100000: a viewer sees the camera's recording only with a
+-- camera_permissions row naming them (this block used to expect the viewer to
+-- see a camera with no rows at all).
 -- ---------------------------------------------------------------------------
 do $$
 declare
@@ -552,6 +562,7 @@ declare
   cam uuid := current_setting('mongolz_test.cam_day')::uuid;
   admin text := current_setting('mongolz_test.admin');
   totp_admin text := current_setting('mongolz_test.totp_admin');
+  totp_session text := current_setting('mongolz_test.totp_session');
   viewer text := current_setting('mongolz_test.viewer');
   other_viewer text := current_setting('mongolz_test.other_viewer');
   auditor text := current_setting('mongolz_test.auditor');
@@ -559,16 +570,17 @@ declare
   who record;
 begin
   for who in select * from (values
-      (viewer,       'password', 2::bigint, 'viewer, camera with no grants (default-allow)'),
-      (admin,        'password', 2::bigint, 'admin without TOTP'),
-      (totp_admin,   'otp',      2::bigint, 'TOTP admin with an otp session'),
-      (totp_admin,   'password', 0::bigint, 'TOTP admin with a password-only token'),
-      (auditor,      'password', 0::bigint, 'auditor (not an operator)')
-    ) as t(uid, method, expected, label)
+      (viewer,       null,         'password', 0::bigint, 'viewer, camera with no grants (default-deny)'),
+      (admin,        null,         'password', 2::bigint, 'admin without TOTP'),
+      (totp_admin,   totp_session, 'otp',      2::bigint, 'TOTP admin with a bound otp session'),
+      (totp_admin,   totp_session, 'password', 0::bigint, 'TOTP admin with a password-only token'),
+      (totp_admin,   null,         'otp',      0::bigint, 'TOTP admin with an otp token without session_id'),
+      (auditor,      null,         'password', 0::bigint, 'auditor (not an operator)')
+    ) as t(uid, sid, method, expected, label)
   loop
-    perform set_config('request.jwt.claims', jsonb_build_object(
-      'sub',who.uid,'role','authenticated',
-      'amr',jsonb_build_array(jsonb_build_object('method',who.method)))::text, true);
+    perform set_config('request.jwt.claims', jsonb_strip_nulls(jsonb_build_object(
+      'sub',who.uid,'role','authenticated','session_id',who.sid,
+      'amr',jsonb_build_array(jsonb_build_object('method',who.method))))::text, true);
     set local role authenticated;
     select count(*) into seen from public.recording_privacy_spans where recording_id = recording;
     reset role;
@@ -577,8 +589,8 @@ begin
     end if;
   end loop;
 
-  -- Granting the camera to someone else hides the recording, and with it the
-  -- spans, from the viewer; the grantee and admins still see them.
+  -- A grant opens the recording, and with it the spans, to the viewer it names
+  -- and to nobody else; admins see them either way.
   perform set_config('request.jwt.claims', '', true);
   insert into public.camera_permissions(camera_id,user_id,permission)
     values (cam, other_viewer::uuid, 'view');
@@ -586,6 +598,23 @@ begin
       (viewer,       0::bigint, 'viewer after the camera was granted to someone else'),
       (other_viewer, 2::bigint, 'grantee'),
       (admin,        2::bigint, 'admin after the grant')
+    ) as t(uid, expected, label)
+  loop
+    perform set_config('request.jwt.claims', jsonb_build_object(
+      'sub',who.uid,'role','authenticated')::text, true);
+    set local role authenticated;
+    select count(*) into seen from public.recording_privacy_spans where recording_id = recording;
+    reset role;
+    if seen <> who.expected then
+      raise exception '% saw % spans (expected %)', who.label, seen, who.expected;
+    end if;
+  end loop;
+  perform set_config('request.jwt.claims', '', true);
+  insert into public.camera_permissions(camera_id,user_id,permission)
+    values (cam, viewer::uuid, 'view');
+  for who in select * from (values
+      (viewer,       2::bigint, 'viewer after their own grant'),
+      (other_viewer, 2::bigint, 'the other grantee')
     ) as t(uid, expected, label)
   loop
     perform set_config('request.jwt.claims', jsonb_build_object(

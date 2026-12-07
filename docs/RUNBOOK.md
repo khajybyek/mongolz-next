@@ -121,7 +121,22 @@ Per-incident playbooks:
 #### c. Camera operator reports unauthorized reveal
 
 1. `SELECT * FROM reveal_jobs ORDER BY created_at DESC LIMIT 20` — verify request had 4-eyes approval
-   (`approved_by <> requested_by`). A row with `approval_required = false` is the super admin's own
+   (`approved_by <> requested_by`) and its two ledger rows: a `REVEAL_REQUEST` by `requested_by` and a
+   `REVEAL_APPROVE` by `approved_by`, each with `subject_id` = the job id (since 20261207120000; the
+   `job <id> · …` detail is for reading only — the claim never looks at it). Since 20261206120000 the web
+   writes both before the job is created / queued, and `claim_reveal_job()` never starts a 4-eyes job
+   without both — a job that ran without them was not run through this claim (treat as §b). A
+   `REVEAL_REQUEST_ABORTED` / `REVEAL_APPROVE_ABORTED` row for the same job means that request or approval
+   did not take effect (job not created; approval lost the race or was refused by the database).
+   Everything recorded about one job: `SELECT * FROM audit_log WHERE subject_id = '<job id>' ORDER BY id`
+   (older rows: `detail LIKE 'job <job id> %'`).
+   Jobs whose ledger rows were written before 20261207120000 carry no `subject_id` and can never be
+   claimed (production had one, stale in `pending_approval`, on 2026-12-06). The migration fails every
+   such `pending_approval` / `queued` job (`error_message` 'Cancelled: reveal ledger rows carry no subject
+   id …'); the requester resubmits. Rejecting it in `/reveal-approvals` before the push is tidier (audited).
+   If one turns up later (e.g. after a rollback window), run, as postgres,
+   `select * from private.fail_reveal_jobs_without_subject_ledger();` — it returns the ids it failed.
+   A row with `approval_required = false` is the super admin's own
    reveal, which by owner decision needs no second admin (ADR 0003 amendment): check that
    `requested_by` is the super admin and that a `REVEAL_SUPER_ADMIN_SELF_APPROVED` audit row names the job
    (the web writes it before the job row, and `claim_reveal_job()` refuses a self-approved job without it —
@@ -131,7 +146,9 @@ Per-incident playbooks:
    abort row says "creation unconfirmed … it may run" needs a look at the job's status.
 2. `SELECT * FROM audit_log WHERE action LIKE 'REVEAL_%' AND created_at >= now() - interval '24 hours'`.
 3. If approval missing → revoke the requesting admin's role pending investigation.
-4. If the super admin account itself is suspected compromised: arm the kill switch first
+4. The super admin's self-approval switch is **off** by default since 20261206120000 (check:
+   `select super_admin_self_reveal from private.security_settings;`). If it was re-armed and the super
+   admin account itself is suspected compromised: turn it off again first
    (`update private.security_settings set super_admin_self_reveal = false, updated_at = now(), updated_by = '<who> — <incident>';`),
    which sends that account back through 4-eyes and stops self-approved jobs that are still queued
    (the claim refuses them; cancel them with the statement in the header of
@@ -142,6 +159,21 @@ Per-incident playbooks:
 ```sql
 SELECT * FROM verify_audit_chain() LIMIT 20;   -- returns ONLY broken rows; empty = healthy
 ```
+
+Each row is checked by its own `hash_version`: 1 = the legacy `concat_ws('|', …)` formula (every row
+before 20261207120000), 2 = the length-prefixed encoding (ADR 0004 amendment). A row with a NULL
+`row_hash` or an unknown version is always reported. Version 1 rows do not cover `ip` or `id`, and a `|`
+inside `detail` / `user_email` can move a field boundary — such an edit to an old row is invisible to the
+verifier and to the anchors (§5b); version 2 rows have neither gap. Version 1 rows are also accepted when
+they chain to the `prev_hash` stored on them and that predecessor still exists (rows interleaved by the
+insert race closed in 20260923100000). Version 2 rows have no such tolerance: each must chain to the row
+immediately before it by id, so a row spliced into an id gap (or appended with a forged link) is caught —
+the row after it is reported even when the anchored head is unchanged.
+
+Before the first push of 20261207120000, count rows the new verifier will report that the old one
+skipped: `select count(*) from audit_log where row_hash is null;` — expected 0 (every NULL was
+backfilled). If not 0, they will turn `/api/slo-status` and `/api/audit/verify` red right after the push:
+record them as evidence first (do not backfill silently).
 
 Preserve as evidence — **do not backfill**. See [BREAK_GLASS.md §5](BREAK_GLASS.md).
 
@@ -174,7 +206,82 @@ The function also spends one unit of `ai_analysis:<user id>` in
 `Retry-After`; a counter error also answers `429`). To let an admin back in
 early, delete that row. It refuses with `403 second factor required` whenever
 `rpc/mfa_status` says `mfa_ok: false` for the caller's token (password-only or
-unbound session), and follows both `private.security_settings` switches.
+unbound session, or — since 2026-12-07 — a token whose claims cannot be read),
+and follows both `private.security_settings` switches.
+
+#### Break-glass: TOTP admins see an empty console
+
+Since 2026-12-07 `private.mfa_ok()` fails **closed** for end-user requests
+(`supabase/migrations/20261207110000_mfa_ok_fail_closed.sql`, ADR 0011 "Fail
+closed for end-user requests"): a user token whose claims, `sub`, `amr` or
+`session_id` it cannot read is refused instead of allowed, settings it cannot
+read count as "enforce", and a lookup that fails refuses. Server roles
+(service role, `postgres`, pg_cron) are unaffected.
+
+**Symptoms.** Only accounts with TOTP enabled: the console renders but lists
+are empty and dashboard numbers show "—" with a "sign in again" hint; writes
+fail with `new row violates row-level security policy "…: second factor
+required"`; `camera_health`, `camera_trail`, `camera_anomaly_scores` and
+`face_in_privacy_zone` answer `42501 forbidden: second factor required`,
+`review_face` and the incident RPCs `42501 forbidden: verified admin
+required`; `/ai` answers `403 second factor required`. Viewers and the
+auditor work normally. If signing in again does not fix it for every TOTP
+admin, the cause is global.
+
+**Diagnose** — one call with the affected admin's access token (ADR 0011
+post-deploy check):
+
+```bash
+curl -s -X POST "https://<ref>.supabase.co/rest/v1/rpc/mfa_status" \
+  -H "apikey: <anon key — public by design>" \
+  -H "Authorization: Bearer <access_token>"
+# healthy: {"aal":"aal1","mfa_ok":true,"methods":["otp"],"amr_present":true,"session_id_present":true}
+```
+
+| Answer | Cause | Action |
+|---|---|---|
+| `amr_present: false` or `session_id_present: false` | GoTrue stopped emitting the claim (upgrade, custom access-token hook) — global | kill switch below; open an incident |
+| `methods: ["password"]` | password-only session (stale, or a raw password grant) | expected refusal: sign out, sign in through the app |
+| everything present, `mfa_ok: false` | session not bound — a login path that does not call `bindMintedSession`, or `MFA_SESSION_BIND_FAILED` rows | binding-only switch below; fix the login path |
+| `mfa_ok: true` but data still missing | not this gate | check role / camera grants |
+
+As `postgres`: `select * from private.security_settings;` must return one row
+with `mfa_required` and `mfa_session_binding` both `true` when armed.
+
+**Recover without a deploy** — run as `postgres` (Supabase SQL editor,
+`supabase db query --linked "…"`, or `psql` with the database password; never
+through PostgREST, which the gate covers). Effective on the next statement:
+
+```sql
+-- everything: the data tier stops asking for the second factor
+-- (the app's own TOTP / passkey login still does)
+update private.security_settings
+   set mfa_required = false, updated_at = now(), updated_by = 'incident <ref> — <who>';
+-- or binding only: the amr = [password] refusal and the claim checks stay
+update private.security_settings
+   set mfa_session_binding = false, updated_at = now(), updated_by = 'incident <ref> — <who>';
+```
+
+`UPDATE 0` means the row is missing (a missing row enforces both switches);
+put it back with the switch off:
+`insert into private.security_settings (id, mfa_required, updated_by) values (true, false, 'incident <ref> — <who>') on conflict (id) do update set mfa_required = false;`
+
+If the table itself is broken (the switches cannot be read, so the gate
+enforces), break glass, then repair the table and re-run section 1 of
+`20261207110000_mfa_ok_fail_closed.sql`:
+
+```sql
+create or replace function private.mfa_ok() returns boolean
+  language sql stable security definer
+  set search_path = private, public, pg_catalog as $$ select true $$;
+```
+
+To return to the pre-2026-12-07 fail-open behaviour instead, follow ROLLBACK
+in that migration's header (re-create the 20260928120000 versions of
+`mfa_ok()` and `mfa_session_bound()`). Re-arm with `= true` once the cause is
+fixed and `rpc/mfa_status` is healthy again; record the switch changes in the
+incident timeline (the switch is a table row, so its `updated_by` /
+`updated_at` are the trail).
 
 ### 2.5 Post-mortem (within 5 business days)
 
@@ -316,6 +423,11 @@ auth schema from PITR or recreate users with the same UUIDs before loading
    ```sql
    SELECT count(*) FROM verify_audit_chain();   -- 0 = healthy
    ```
+
+   The restore re-inserts `audit_log` through the chain trigger, which hashes every new row as
+   version 2 (20261207120000). The restored chain verifies, but its `row_hash` values differ from the
+   source's version 1 rows and therefore from the production anchors (§5b): compare a restored chain
+   with the backup's rows, not with the anchors.
 
    ```bash
    curl -s "$RESTORE_URL/api/uptime" | jq       # status=ok, ml=ok, db=ok
@@ -487,21 +599,22 @@ unaffected by this table. What follows is what a **logged-in browser session**
 
 | Bucket | `authenticated` may | How the app actually reads it |
 |---|---|---|
-| `faces` | nothing (restrictive fence) | `/api/faces/[id]/secure-crop` → reveal_level gate + `FACE_CROP_VIEWED` audit row; `components/face-thumb.tsx` renders that route |
+| `faces` | nothing (restrictive fence) | `/api/faces/[id]/secure-crop` → reveal_level gate + `FACE_CROP_VIEWED` audit row, then **pixelated server-side** (`lib/face-crop-mask.ts`, 8 cells on the long side) — unmasked crop pixels never reach the browser; `components/face-thumb.tsx` renders that route |
 | `revealed` | nothing (restrictive fence, since 20260907100000) | `/api/reveal/[jobId]/output` → job authority + fresh re-auth |
 | `recordings` | SELECT of `recordings.storage_path` only, admin **or** viewer, and only for cameras the user may see | `/playback/[id]` signs the baked artifact; `on_demand` recordings stream through `/api/recordings/[id]/view` → ML |
 | `suspects` | admin: read + write + delete | `/suspects` pages sign and upload enrolment photos with the user-scoped client; deleting a suspect removes its photo with the service role |
-| `alert-screenshots` | admin: read | `/suspects/[id]` signs the latest alert screenshot |
+| `alert-screenshots` | nothing (restrictive fence, since 20261206110000) | not read by the app — the pipeline never writes it; an alert's picture is its `face_id` crop through `/api/faces/[id]/secure-crop` |
 | `branding` | public read of `logo.png`, `logo-text.svg`, `favicon.png`, `apple-icon.png`; admin write | public bucket, served straight to the browser |
 
 Encrypted originals (`recordings.original_path`, `<face>.enc`) are not in that
 table on purpose: only the ML service decrypts, so only the ML service reads
 them.
 
-**Verify (read-only).** After the migration the table holds seven permissive
+**Verify (read-only).** After the migration the table holds six permissive
 policies — `storage: operator read recordings (permission aware)`,
-`storage: admin suspects`, `storage: admin read alert screenshots`, and the
-four pre-existing `branding_*` ones — plus two restrictive fences:
+`storage: admin suspects`, and the four pre-existing `branding_*` ones
+(`storage: admin read alert screenshots` was dropped by 20261206110000) — plus
+the restrictive fences:
 
 ```bash
 supabase db query --linked "select policyname, permissive, roles::text, cmd \
@@ -509,8 +622,8 @@ supabase db query --linked "select policyname, permissive, roles::text, cmd \
   order by permissive desc, policyname;"
 ```
 
-Expect the two `RESTRICTIVE` rows (`bucket_id <> 'faces'`, `bucket_id <>
-'revealed'`) and **no** policy whose `qual` is a bare `private.is_admin()`
+Expect the `RESTRICTIVE` rows (`bucket_id <> 'faces'`, `bucket_id <>
+'revealed'`, `bucket_id <> 'alert-screenshots'`, plus the second-factor fence) and **no** policy whose `qual` is a bare `private.is_admin()`
 with no `bucket_id` test. The code side is asserted in CI:
 
 ```bash
@@ -639,6 +752,58 @@ capture crashed) is not in `cameras` on `/camera/active` — that list stays
 supervisor tick that will act on it; `null` until the drop has been noticed).
 `/live` and `/grid` show it as "Reconnecting — next try at HH:mm (KST)" to
 anyone who may list the camera.
+
+### Camera access grants (default-deny since 20261207100000)
+
+A non-admin sees a camera — its list entry, `camera_health()`, recordings and
+their storage objects, privacy spans, schedule windows and live video — only
+when a `camera_permissions` row names them for that camera
+(`private.user_can_see_camera()`). Admins see every camera; auditors none; a
+row for another user grants nothing; `view` and `operate` grant the same. A
+recording without a camera (browser upload, deleted camera) is visible to
+admins and to the uploader named in `upload_jobs`. A viewer with nothing
+shared sees "No camera has been shared with you — ask an administrator" on
+`/playback`, `/grid`, `/wall`, `/live` and the dashboard.
+
+**Deploying 20261207100000:** after the push, viewers see nothing until
+granted — every viewer account (and any `/wall` or `/grid` kiosk signed in as
+a viewer) loses every camera, recording, schedule and health row the moment
+the migration lands, because production had no `camera_permissions` rows
+(2026-12-06). Grant the cameras each viewer should keep **before** the push
+(the old helper already honours a row that names the viewer, so there is no
+empty window), or announce the change. A legacy baked upload stays listed
+for its uploader but cannot be played back by them (the storage policy is
+camera-based).
+
+**Anonymous role (20261207130000):** `anon` holds no privilege on any table or
+view in `public`, and new tables no longer start with one. An unauthenticated
+PostgREST read now stops at the privilege check (`42501 permission denied`)
+before any RLS policy expression runs. Nothing in the app reads a table as
+`anon`; `public.ping()` (the `/api/uptime` probe) is unaffected. A new table
+that must be readable before sign-in needs an explicit `grant … to anon` in
+its migration.
+
+**Grant access:** `/cameras` → the camera's "Live: …" badge (or open
+`/cameras/<id>/permissions`) → pick the viewer → `View` → Grant. A TOTP
+step-up is asked for; the grant writes `CAM_PERM_GRANT` to the audit log and
+notifies the other admins. Only viewers are offered (admins see everything,
+auditors never see camera video). **Revoke:** one confirmation, no step-up,
+`CAM_PERM_REVOKE`. Grant through the page, not with SQL: a direct insert
+skips the step-up, the audit row and the notification.
+
+```sql
+-- Who may see which camera (read-only)
+select c.name as camera, p.email, p.role, cp.permission, cp.created_at
+  from public.camera_permissions cp
+  join public.cameras c on c.id = cp.camera_id
+  join public.profiles p on p.id = cp.user_id
+ order by c.name, p.email;
+```
+
+**Rollback** (re-opens every camera without rows to every operator): the SQL
+is in the header of
+`supabase/migrations/20261207100000_camera_visibility_default_deny.sql`.
+Prefer granting the cameras a viewer needs.
 
 ### Privacy schedules (ADR 0012)
 
@@ -952,7 +1117,10 @@ super-admin-only admin creation, server-written push subscriptions,
      bind (the login failed with `signin_failed`) — investigate.
    - **Kill switch** (instant, binding only; the `amr=[password]` refusal stays):
      `update private.security_settings set mfa_session_binding = false, updated_at = now(), updated_by = '<incident> — <who>';`
-     With it off the web also stops forcing re-logins. If `bind_mfa_session` itself
+     With it off the web also stops forcing re-logins. Since 2026-12-07 a token
+     without a readable `session_id` claim is refused rather than allowed (fail
+     closed); the switch skips that check too. Lock-out symptoms and the full
+     recovery: §2.4 "Break-glass: TOTP admins see an empty console". If `bind_mfa_session` itself
      fails for everyone (every TOTP login ends in `signin_failed`), arm the switch AND
      `drop function public.bind_mfa_session(uuid, uuid, text);` — the web treats a
      missing bind RPC as a deploy gap and finishes logins unbound. Full rollback in
@@ -1027,6 +1195,62 @@ super-admin-only admin creation, server-written push subscriptions,
 7. **Known residual.** Viewer/auditor accounts with TOTP cannot step up (the step-up
    routes are admin-only), so they cannot disable TOTP or enrol a passkey themselves;
    an admin resets them. Unchanged by this pass.
+
+## 5b. Audit chain anchors (external witness)
+
+`verify_audit_chain()` proves the chain is internally consistent, not that it
+was never rewritten: anyone with database-administrator rights can edit a row
+and recompute every later `row_hash`. Since 2026-12-05 the chain head is
+anchored outside the database once a day.
+
+- `GET /api/audit/head` (public) returns the newest `audit_log` row's `id`,
+  `row_hash` and `created_at` only (`public.audit_chain_head()`, service role).
+- `.github/workflows/audit-anchor.yml` (03:17 KST, also runnable by hand) writes
+  that JSON, plus an RFC 3161 token from FreeTSA when the TSA answers, as a
+  comment on the GitHub issue **"Audit chain anchors"**. The database
+  administrator cannot edit those comments.
+
+**Check that history was not rewritten** — for any anchored `{id, row_hash}`:
+
+```bash
+supabase db query --linked "select id, row_hash from public.audit_log where id = <id>"
+```
+
+The `row_hash` must be identical. A different value means a row at or before
+`<id>` was changed after the anchor was taken; run `verify_audit_chain()` and
+treat it as an incident (§2). To check the TSA token, save the JSON line from
+the comment as `anchor.json` (one line, followed by a newline, exactly as
+shown) and the base64 token as `resp.tsr`, then:
+
+```bash
+openssl ts -verify -data anchor.json -in resp.tsr -CAfile cacert.pem -untrusted tsa.crt
+```
+
+(`cacert.pem` and `tsa.crt` from https://freetsa.org/files/.) Limits: rows
+written after the newest anchor are not yet covered (up to one day), and the
+anchor shows *that* history changed, not what it was before. An anchor fixes a
+`row_hash`, so it can only catch edits the hash covers: for version 1 rows
+(before 20261207120000) neither `ip` nor `id`, nor a `|` moved between
+`detail`, `user_id` and `user_email` (§2.3d).
+
+**Recompute one version 2 row outside the database** (no PostgreSQL code
+trusted — ADR 0004 amendment):
+
+```bash
+supabase db query --linked "set timezone to 'UTC'; select hash_version, prev_hash, id, action, detail,
+  user_id, user_email, ip::text, created_at::text, subject_id, row_hash from public.audit_log where id = <id>"
+```
+
+```python
+import hashlib
+def row_hash_v2(prev_hash, id, action, detail, user_id, user_email, ip, created_at, subject_id):
+    enc = lambda v: "-" if v is None else f"{len(str(v).encode())}:{v}"
+    fields = ["2", prev_hash, str(id), action, detail, user_id, user_email, ip, created_at, subject_id]
+    return hashlib.sha256("".join(enc(v) for v in fields).encode()).hexdigest()
+```
+
+Pass the text values exactly as printed (NULL as `None`; `ip` like `203.0.113.7/32`, `created_at`
+like `2026-12-07 01:02:03.456789+00`); the result must equal `row_hash`.
 
 ## 6. Contacts (capstone scope)
 

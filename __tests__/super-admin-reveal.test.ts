@@ -11,7 +11,7 @@
  * (public.super_admin_self_reveal_allowed) decides; the SQL side is covered
  * by supabase/tests/super_admin_reveal.test.sql.
  */
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -37,7 +37,7 @@ const mock = {
   /** Error codes returned by successive reveal_jobs inserts (null = success, "" = no SQLSTATE, e.g. a network failure). */
   jobInsertErrors: [] as Array<string | null>,
   /** Error returned by every audit_log insert (unless auditErrors has an entry). */
-  auditError: null as { message: string } | null,
+  auditError: null as { code?: string; message: string } | null,
   /** Errors for successive audit_log inserts; undefined entries fall back to auditError. */
   auditErrors: [] as Array<{ message: string } | null>,
   /** Answer of the compensating cancel (update … .select("id")). */
@@ -48,7 +48,8 @@ const mock = {
   /**
    * What the durable worker's claim would see at the instant each reveal_jobs
    * row is committed: is the requester's REVEAL_SUPER_ADMIN_SELF_APPROVED row
-   * naming that job already in the ledger? (claim_reveal_job requires it.)
+   * naming that job (subject_id, 20261207120000) already in the ledger?
+   * (claim_reveal_job requires it.)
    */
   ledgerAtJobInsert: [] as Array<{ id: string; ledger: boolean }>,
 };
@@ -115,7 +116,7 @@ jest.mock("@/lib/supabase/server", () => {
               (r) =>
                 r.action === "REVEAL_SUPER_ADMIN_SELF_APPROVED" &&
                 r.user_id === row.requested_by &&
-                String(r.detail).startsWith(`job ${row.id} `),
+                r.subject_id === row.id,
             ),
           });
           mock.inserts.push({ table, data });
@@ -169,6 +170,7 @@ import {
   selfApprovalAuditDetail,
 } from "@/lib/reveal-self-approval";
 import { revealStartRefusal } from "@/lib/reveal-errors";
+import { REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
 import {
   defaultRevealStepUpFactor,
   revealStepUpFactors,
@@ -265,6 +267,8 @@ describe("POST /api/reveal/start — the super admin", () => {
     expect(self.detail).toBe(`job ${job_id} · recording=${RECORDING} · method=suspect · reason_len=39`);
     expect(self.detail).toBe(selfApprovalAuditDetail({ jobId: job_id, recordingId: RECORDING, method: "suspect", reasonLength: 39 }));
     expect(self).toEqual(expect.objectContaining({ user_id: SUPER.id, user_email: SUPER.email }));
+    // Both rows name the job in subject_id — what claim_reveal_job() matches (20261207120000).
+    for (const row of rows) expect(row.subject_id).toBe(job_id);
     for (const row of rows) expect(String(row.detail)).not.toContain("entry incident");
     expect(String(rows[0]!.detail)).not.toContain("awaiting 4-eyes");
   });
@@ -310,10 +314,18 @@ describe("POST /api/reveal/start — the super admin", () => {
     expect(upd?.patch).toEqual({ error_message: "Awaiting worker: ML service unreachable" });
     expect(upd?.filters).toEqual([["id", job_id], ["status", "queued"]]);
     expect(auditRows().map((r) => r.action)).toEqual(["REVEAL_REQUEST", SELF_APPROVED_AUDIT_ACTION, "REVEAL_APPROVE_DEFERRED"]);
+    expect(auditRows().map((r) => r.subject_id)).toEqual([job_id, job_id, job_id]);
   });
 
-  it("an unwritable audit log creates no job at all — nothing exists that the worker could run", async () => {
-    mock.auditError = { message: "offline" };
+  it.each([
+    ["an unwritable audit log", { message: "offline" }],
+    // The web deployed before 20261207120000: PostgREST does not know the
+    // subject_id column yet. The reveal fails closed instead of creating a
+    // job whose ledger rows the new claim could never match.
+    ["a web build running ahead of the subject_id migration (PGRST204)",
+      { code: "PGRST204", message: "Could not find the 'subject_id' column of 'audit_log' in the schema cache" }],
+  ])("%s creates no job at all — nothing exists that the worker could run", async (_label, error) => {
+    mock.auditError = error;
     const res = await start();
     expect(res.status).toBe(503);
     expect((await res.json()).code).toBe("AUDIT_UNAVAILABLE");
@@ -348,6 +360,7 @@ describe("POST /api/reveal/start — the super admin", () => {
     expect(auditRows()[2]!.detail).toBe(
       `job ${first!.id} · refused by the database (kill switch off, or not the super admin) · filed for 4-eyes approval instead`,
     );
+    expect(auditRows().map((r) => r.subject_id)).toEqual([first!.id, first!.id, first!.id]);
   });
 
   it("a refused self-approval whose 4-eyes insert also fails says so in the ledger", async () => {
@@ -372,7 +385,11 @@ describe("POST /api/reveal/start — the super admin", () => {
     expect(securityEvent).not.toHaveBeenCalled();
     expect(notifyRequested).not.toHaveBeenCalled();
     const abort = auditRows().at(-1)!;
-    expect(abort).toEqual(expect.objectContaining({ action: SELF_APPROVAL_ABORTED_AUDIT_ACTION, user_id: SUPER.id }));
+    expect(abort).toEqual(expect.objectContaining({
+      action: SELF_APPROVAL_ABORTED_AUDIT_ACTION,
+      user_id: SUPER.id,
+      subject_id: jobInserts()[0]!.id,
+    }));
     expect(abort.detail).toBe(`job ${jobInserts()[0]!.id} · not created (23514) · nothing ran`);
   });
 
@@ -442,7 +459,11 @@ describe("POST /api/reveal/start — kill switch off, and every other admin", ()
     expect(mlTrigger).not.toHaveBeenCalled();
     expect(securityEvent).not.toHaveBeenCalled();
     expect(notifyRequested).toHaveBeenCalledWith(expect.objectContaining({ requesterId: SUPER.id, method: "suspect" }));
-    expect(auditRows()).toEqual([expect.objectContaining({ action: "REVEAL_REQUEST", detail: expect.stringContaining("awaiting 4-eyes approval") })]);
+    expect(auditRows()).toEqual([expect.objectContaining({
+      action: "REVEAL_REQUEST",
+      subject_id: job!.id,
+      detail: expect.stringMatching(new RegExp(`^job ${String(job!.id)} .*awaiting 4-eyes approval`)),
+    })]);
   }
 
   it("kill switch off: the super admin's request waits for a second admin", async () => {
@@ -481,6 +502,81 @@ describe("POST /api/reveal/start — kill switch off, and every other admin", ()
   });
 });
 
+describe("POST /api/reveal/start — the 4-eyes ledger comes first (20261206120000)", () => {
+  // claim_reveal_job() runs a 4-eyes job only while the requester's
+  // REVEAL_REQUEST row (and the approver's REVEAL_APPROVE row) naming it in
+  // subject_id (20261207120000) exist.
+  beforeEach(() => {
+    mock.isSuperAdmin = false;
+  });
+
+  it("commits REVEAL_REQUEST, named by the pre-generated job id, before the job row", async () => {
+    const res = await start();
+    expect(res.status).toBe(200);
+    const { job_id } = await res.json();
+    expect(mock.ops.slice(0, 2)).toEqual(["audit_log:insert", "reveal_jobs:insert"]);
+    expect(jobInserts()[0]!.id).toBe(job_id);
+    const [row] = auditRows();
+    expect(row).toEqual(expect.objectContaining({ action: "REVEAL_REQUEST", user_id: SUPER.id, subject_id: job_id }));
+    // The readable prefix stays for /audit; the claim matches subject_id.
+    expect(String(row!.detail).startsWith(`job ${job_id} `)).toBe(true);
+    expect(REVEAL_LEDGER_ACTIONS.REQUEST).toBe("REVEAL_REQUEST");
+  });
+
+  it.each([
+    ["an unwritable audit log", { message: "audit offline" }],
+    ["a web build running ahead of the subject_id migration (PGRST204)",
+      { code: "PGRST204", message: "Could not find the 'subject_id' column of 'audit_log' in the schema cache" }],
+  ])("%s refuses the request and inserts nothing", async (_label, error) => {
+    mock.auditError = error;
+    const res = await start();
+    expect(res.status).toBe(503);
+    expect((await res.json()).code).toBe("AUDIT_UNAVAILABLE");
+    expect(jobInserts()).toEqual([]);
+    expect(mock.ops).toEqual(["audit_log:insert"]);
+    expect(notifyRequested).not.toHaveBeenCalled();
+  });
+
+  it("a job insert refused by the database corrects the ledger", async () => {
+    mock.jobInsertErrors = ["23514"];
+    const res = await start();
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBe("START_FAILED");
+    const jobId = jobInserts()[0]!.id;
+    expect(auditRows().map((r) => r.action)).toEqual(["REVEAL_REQUEST", "REVEAL_REQUEST_ABORTED"]);
+    expect(auditRows().map((r) => r.subject_id)).toEqual([jobId, jobId]);
+    expect(auditRows()[1]!.detail).toBe(`job ${jobId} · not created (23514) · nothing to approve`);
+    expect(notifyRequested).not.toHaveBeenCalled();
+  });
+
+  it("an insert with an unknown outcome says so: the row, if any, still waits for approval", async () => {
+    mock.jobInsertErrors = [""];
+    const res = await start();
+    expect(res.status).toBe(500);
+    const jobId = jobInserts()[0]!.id;
+    expect(auditRows()[1]).toEqual(expect.objectContaining({
+      action: REVEAL_LEDGER_ACTIONS.REQUEST_ABORTED,
+      subject_id: jobId,
+      detail: `job ${jobId} · creation unconfirmed · if the row exists it stays pending approval`,
+    }));
+    // Nothing to cancel: a pending_approval row cannot run without a second admin.
+    expect(mock.updates).toEqual([]);
+  });
+
+  it("a self-approval refused by the database leaves a REVEAL_REQUEST the 4-eyes claim accepts", async () => {
+    mock.isSuperAdmin = true;
+    mock.jobInsertErrors = ["42501"];
+    const res = await start();
+    expect(res.status).toBe(200);
+    const { job_id } = await res.json();
+    const request = auditRows().find((r) => r.action === "REVEAL_REQUEST")!;
+    expect(request.subject_id).toBe(job_id);
+    expect(request.user_id).toBe(SUPER.id);
+    expect(String(request.detail).startsWith(`job ${job_id} `)).toBe(true);
+    expect(revealLedgerDetail(job_id, "x")).toBe(`job ${job_id} · x`);
+  });
+});
+
 describe("lib/reveal-self-approval", () => {
   it("only asks the database for the super admin", async () => {
     const rpc = jest.fn(async () => ({ data: true, error: null }));
@@ -512,17 +608,42 @@ describe("lib/reveal-self-approval", () => {
     expect(isDatabaseVerdict(null)).toBe(false);
   });
 
-  it("the ledger detail starts with the prefix claim_reveal_job() looks for", () => {
+  it("the self-approval detail keeps its readable `job <id>` prefix (not what the claim matches)", () => {
     const detail = selfApprovalAuditDetail({ jobId: "j-1", recordingId: "r-1", method: "upload", reasonLength: 12 });
     expect(detail).toBe("job j-1 · recording=r-1 · method=upload · reason_len=12");
-    const migration = readFileSync(
-      join(__dirname, "..", "supabase", "migrations", "20260930120000_super_admin_reveal_without_approval.sql"),
-      "utf8",
-    );
-    const claim = migration.slice(migration.indexOf("create or replace function public.claim_reveal_job"));
+    expect(revealLedgerDetail("j-1", "x")).toBe("job j-1 · x");
+  });
+
+  it("the latest claim (20261207120000) matches all three ledger rows by subject_id, never by detail", () => {
+    const dir = join(__dirname, "..", "supabase", "migrations");
+    const latest = "20261207120000_audit_subject_and_hash_v2.sql";
+    const migration = readFileSync(join(dir, latest), "utf8");
+    // No later migration may redefine the claim without updating this test.
+    const later = readdirSync(dir)
+      .filter((f) => /^\d{14}_.+\.sql$/.test(f) && f > latest)
+      .filter((f) => readFileSync(join(dir, f), "utf8").includes("function public.claim_reveal_job"));
+    expect(later).toEqual([]);
+
+    const start = migration.indexOf("create or replace function public.claim_reveal_job");
+    expect(start).toBeGreaterThan(-1);
+    const claim = migration.slice(start, migration.indexOf("$$;", migration.indexOf("as $$", start)));
+    // 4-eyes: the requester's REVEAL_REQUEST and the approver's REVEAL_APPROVE.
+    expect(claim).toContain(`request_row.action = '${REVEAL_LEDGER_ACTIONS.REQUEST}'`);
+    expect(claim).toContain("request_row.subject_id = job.id");
+    expect(claim).toContain("request_row.user_id = job.requested_by");
+    expect(claim).toContain(`approval_row.action = '${REVEAL_LEDGER_ACTIONS.APPROVE}'`);
+    expect(claim).toContain("approval_row.subject_id = job.id");
+    expect(claim).toContain("approval_row.user_id = job.approved_by");
+    // Self-approval: the requester's REVEAL_SUPER_ADMIN_SELF_APPROVED row.
     expect(claim).toContain(`ledger.action = '${SELF_APPROVED_AUDIT_ACTION}'`);
+    expect(claim).toContain("ledger.subject_id = job.id");
     expect(claim).toContain("ledger.user_id = job.requested_by");
-    expect(claim).toContain("starts_with(ledger.detail, 'job ' || job.id::text || ' ')");
+    // No text matching is left in the claim body (comments aside).
+    const code = claim.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    expect(code).not.toMatch(/starts_with|\blike\b|\.detail\b/i);
+    // Self-reveal is still off by default (20261206120000).
+    const previous = readFileSync(join(dir, "20261206120000_reveal_ledger_required.sql"), "utf8");
+    expect(previous).toMatch(/alter column super_admin_self_reveal set default false/);
   });
 });
 

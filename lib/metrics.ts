@@ -192,8 +192,10 @@ export type ReadScope = Record<ReadableTable, boolean>;
  * table as empty, and that must not print as zero either.
  *
  * Note for cameras/recordings: `true` means "the read is allowed", not "you
- * see every row" — camera permissions still scope it per row, so the figure
- * is a within-your-permissions total.
+ * see every row" — camera permissions still scope it per row (default-deny
+ * since migration 20261207100000: a viewer counts only cameras granted to
+ * them, plus their own uploads), so the figure is a within-your-permissions
+ * total.
  */
 export function readScope(role: UserRole | null | undefined, mfaOk: boolean): ReadScope {
   const admin = role === "admin";
@@ -260,9 +262,12 @@ export async function rpcRow<T>(
 
 /**
  * Does this session prove a second factor? `public.mfa_status()` answers for
- * the caller's own token. Fails open exactly like private.mfa_ok(): anything
- * we cannot determine (missing function, network, odd shape) counts as "yes",
- * so a diagnostic outage never mislabels live data as denied.
+ * the caller's own token. This is a display hint, not a gate, so it fails
+ * open: anything we cannot determine (missing function, network, odd shape)
+ * counts as "yes", and a diagnostic outage never mislabels live data as
+ * denied. The gate itself, private.mfa_ok(), fails closed for user requests
+ * (20261207110000) and already decided what the rows contain; when it refuses
+ * the token, mfa_status() reports mfa_ok: false and this returns false.
  */
 export async function readMfaOk(client: RpcCapableClient): Promise<boolean> {
   const { data, error } = await rpcRow<{ mfa_ok?: unknown }>(client, "mfa_status");

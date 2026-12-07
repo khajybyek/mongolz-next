@@ -32,6 +32,8 @@ export function DecisionForms({ jobId, canApprove = true }: { jobId: string; can
         return `${t("approvals_ml_failed")}${res.detail ? ` — ${res.detail}` : ""}`;
       case "NOT_FOUND":
         return t("ui_not_found_title");
+      case "AUDIT_UNAVAILABLE":
+        return t("approvals_audit_unavailable");
       default:
         return t("ui_error_title");
     }

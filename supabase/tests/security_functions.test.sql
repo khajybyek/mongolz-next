@@ -10,12 +10,14 @@
 begin;
 
 -- ---------------------------------------------------------------------------
--- Fixtures: a TOTP admin, a non-TOTP admin, a viewer, a second viewer, a
--- super admin, a camera and a face.
+-- Fixtures: a TOTP admin (with a session bound in private.mfa_sessions, as
+-- the app binds every session it mints after the second factor), a non-TOTP
+-- admin, a viewer, a second viewer, a super admin, a camera and a face.
 -- ---------------------------------------------------------------------------
 do $$
 declare
   totp_admin uuid := gen_random_uuid();
+  totp_session uuid := gen_random_uuid();
   plain_admin uuid := gen_random_uuid();
   viewer uuid := gen_random_uuid();
   other_viewer uuid := gen_random_uuid();
@@ -42,6 +44,10 @@ begin
   update public.profiles set role='admin', totp_enabled=true where id=totp_admin;
   update public.profiles set role='admin', totp_enabled=false where id=plain_admin;
   update public.profiles set role='viewer', totp_enabled=false where id in (viewer,other_viewer);
+  -- Since 20261207110000 mfa_ok() refuses a TOTP profile's end-user token
+  -- that carries no bound session_id, so the TOTP admin gets a real one.
+  insert into auth.sessions(id,user_id,created_at,updated_at) values (totp_session,totp_admin,now(),now());
+  insert into private.mfa_sessions(session_id,user_id,method) values (totp_session,totp_admin,'totp');
 
   -- At most one super admin can exist (partial unique index). Reuse the one a
   -- developer database may already hold; otherwise create one as the owner.
@@ -63,6 +69,7 @@ begin
             array_fill(1::real, array[512])::extensions.vector,camera);
 
   perform set_config('mongolz_test.totp_admin', totp_admin::text, true);
+  perform set_config('mongolz_test.totp_session', totp_session::text, true);
   perform set_config('mongolz_test.plain_admin', plain_admin::text, true);
   perform set_config('mongolz_test.viewer', viewer::text, true);
   perform set_config('mongolz_test.other_viewer', other_viewer::text, true);
@@ -78,6 +85,7 @@ $$;
 do $$
 declare
   totp_admin text := current_setting('mongolz_test.totp_admin');
+  totp_session text := current_setting('mongolz_test.totp_session');
   plain_admin text := current_setting('mongolz_test.plain_admin');
   viewer text := current_setting('mongolz_test.viewer');
 begin
@@ -95,14 +103,21 @@ begin
   if private.mfa_ok() then raise exception 'mfa_ok accepted a string-form password-only amr'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object(
-    'sub',totp_admin,'role','authenticated',
+    'sub',totp_admin,'role','authenticated','session_id',totp_session,
     'amr',jsonb_build_array(jsonb_build_object('method','otp','timestamp',1)))::text, true);
   if not private.mfa_ok() then raise exception 'mfa_ok refused an otp session for a TOTP profile'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object(
-    'sub',totp_admin,'role','authenticated',
+    'sub',totp_admin,'role','authenticated','session_id',totp_session,
     'amr',jsonb_build_array(jsonb_build_object('method','password'),jsonb_build_object('method','totp')))::text, true);
   if not private.mfa_ok() then raise exception 'mfa_ok refused a password+totp session'; end if;
+
+  -- Fail closed (20261207110000): the same otp token without a session_id
+  -- claim proves no bound session and is refused (it used to pass).
+  perform set_config('request.jwt.claims', jsonb_build_object(
+    'sub',totp_admin,'role','authenticated',
+    'amr',jsonb_build_array(jsonb_build_object('method','otp','timestamp',1)))::text, true);
+  if private.mfa_ok() then raise exception 'mfa_ok accepted a TOTP token without a session_id claim'; end if;
 
   perform set_config('request.jwt.claims', jsonb_build_object(
     'sub',plain_admin,'role','authenticated',
@@ -131,17 +146,18 @@ begin
 end;
 $$;
 
--- End to end: the same admin reads the face through RLS with an otp session
--- and sees nothing with a password-only session.
+-- End to end: the same admin reads the face through RLS with a bound otp
+-- session and sees nothing with a password-only session.
 do $$
 declare
   totp_admin text := current_setting('mongolz_test.totp_admin');
+  totp_session text := current_setting('mongolz_test.totp_session');
   face uuid := current_setting('mongolz_test.face')::uuid;
   seen_otp bigint;
   seen_password bigint;
 begin
   perform set_config('request.jwt.claims', jsonb_build_object(
-    'sub',totp_admin,'role','authenticated',
+    'sub',totp_admin,'role','authenticated','session_id',totp_session,
     'amr',jsonb_build_array(jsonb_build_object('method','otp')))::text, true);
   set local role authenticated;
   select count(*) into seen_otp from public.faces where id = face;
@@ -265,7 +281,11 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
--- private.user_can_see_camera(): default-allow until a grant exists.
+-- private.user_can_see_camera(): default-deny (20261207100000). Admins always;
+-- a viewer only with a camera_permissions row naming them; never NULL.
+-- Until that migration a camera with no rows was open to every caller — the
+-- first block below asserted exactly that and was inverted.
+-- camera_visibility_default_deny.test.sql covers RLS and the other roles.
 -- ---------------------------------------------------------------------------
 do $$
 declare
@@ -274,19 +294,25 @@ declare
   other_viewer text := current_setting('mongolz_test.other_viewer');
   plain_admin text := current_setting('mongolz_test.plain_admin');
 begin
+  -- No rows at all: admin-only.
   perform set_config('request.jwt.claims', jsonb_build_object('sub',viewer,'role','authenticated')::text, true);
-  if not private.user_can_see_camera(camera) then
-    raise exception 'viewer refused a camera with no camera_permissions rows (default-allow)';
+  if private.user_can_see_camera(camera) is distinct from false then
+    raise exception 'viewer sees a camera with no camera_permissions rows (must be default-deny)';
   end if;
-  if not public.user_can_see_camera(camera) then
+  if public.user_can_see_camera(camera) is distinct from false then
     raise exception 'public wrapper disagrees with private.user_can_see_camera';
   end if;
+  perform set_config('request.jwt.claims', jsonb_build_object('sub',plain_admin,'role','authenticated')::text, true);
+  if not private.user_can_see_camera(camera) then
+    raise exception 'admin refused a camera with no rows (admins always pass)';
+  end if;
 
-  -- A grant to someone else closes the camera to everyone else.
+  -- A grant to someone else grants the viewer nothing.
   insert into public.camera_permissions(camera_id,user_id,permission)
     values (camera, other_viewer::uuid, 'view');
+  perform set_config('request.jwt.claims', jsonb_build_object('sub',viewer,'role','authenticated')::text, true);
   if private.user_can_see_camera(camera) then
-    raise exception 'viewer still sees a camera granted only to another user';
+    raise exception 'viewer sees a camera granted only to another user';
   end if;
   if public.user_can_see_camera(camera) then
     raise exception 'public wrapper leaked a granted camera';
@@ -302,7 +328,7 @@ begin
     raise exception 'admin refused a granted camera (admins always pass)';
   end if;
 
-  -- An explicit grant to the viewer reopens it for them.
+  -- An explicit grant to the viewer opens it for them.
   insert into public.camera_permissions(camera_id,user_id,permission)
     values (camera, viewer::uuid, 'view');
   perform set_config('request.jwt.claims', jsonb_build_object('sub',viewer,'role','authenticated')::text, true);
@@ -310,10 +336,10 @@ begin
     raise exception 'viewer refused after an explicit grant';
   end if;
 
-  -- Anonymous callers (no sub) only get default-allow cameras.
+  -- Claims without a user (no sub) get false, never NULL.
   perform set_config('request.jwt.claims', jsonb_build_object('role','anon')::text, true);
-  if private.user_can_see_camera(camera) then
-    raise exception 'anonymous caller sees a granted camera';
+  if private.user_can_see_camera(camera) is distinct from false then
+    raise exception 'a caller without a user sees a camera';
   end if;
   perform set_config('request.jwt.claims', '', true);
 end;
@@ -389,9 +415,11 @@ declare
   p text;
   offenders text[] := '{}';
 begin
+  -- audit_log since 20261207120000: a browser token must not write ledger
+  -- rows (claim_reveal_job() trusts REVEAL_* rows by action + subject_id).
   foreach t in array array['cameras','retention_policies','camera_permissions','push_subscriptions',
                            'webauthn_credentials','suspects','privacy_zones',
-                           'masking_schedules','recording_privacy_spans'] loop
+                           'masking_schedules','recording_privacy_spans','audit_log'] loop
     foreach r in array array['anon','authenticated'] loop
       foreach p in array array['INSERT','UPDATE','DELETE','TRUNCATE'] loop
         if has_table_privilege(r, 'public.' || t, p) then
@@ -442,6 +470,10 @@ begin
   if b_id <= a_id then raise exception 'audit ids are not increasing (% then %)', a_id, b_id; end if;
   if b_prev is distinct from a_hash then raise exception 'row B is not linked to row A'; end if;
   if a_hash !~ '^[0-9a-f]{64}$' then raise exception 'row_hash is not a sha256 hex digest'; end if;
+  -- New rows are hashed with the length-prefixed v2 encoding (20261207120000).
+  if (select hash_version from public.audit_log where id=a_id) is distinct from 2::smallint then
+    raise exception 'new audit row was not stamped hash_version 2';
+  end if;
   if (select count(*) from public.verify_audit_chain()) <> 0 then
     raise exception 'verify_audit_chain reports a clean two-row chain as broken';
   end if;

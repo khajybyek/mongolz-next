@@ -190,7 +190,7 @@ describe("readScope — the app-tier mirror of the SELECT policies", () => {
   });
 });
 
-describe("readMfaOk — fails open exactly like private.mfa_ok()", () => {
+describe("readMfaOk — a display hint that fails open (private.mfa_ok() itself fails closed)", () => {
   const client = (reply: unknown): RpcCapableClient => ({
     rpc: async () => reply as { data: unknown; error: null },
   });

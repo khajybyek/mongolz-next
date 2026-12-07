@@ -37,14 +37,15 @@ const KIND_ORDER: PermissionKind[] = ["view", "operate"];
 
 /**
  * Only viewers can be offered a grant: admins watch every camera anyway, and
- * auditors never get live video (requireUserApi is admin | viewer only), so a
- * grant would promise them something the gateway refuses.
+ * auditors never see camera video (the default-deny helper refuses the role,
+ * and requireUserApi is admin | viewer only), so a grant would promise them
+ * something nothing honours.
  */
 export function isGrantableRole(role: string | null | undefined): boolean {
   return role === "viewer";
 }
 
-/** Auditor rows exist from before the picker filtered them; they give no live video. */
+/** Auditor rows exist from before the picker filtered them; they grant nothing at all. */
 export function grantHasNoLiveEffect(role: string | null | undefined): boolean {
   return role === "auditor";
 }

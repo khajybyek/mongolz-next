@@ -459,9 +459,9 @@ export const T = {
   perm_col_role: { mn: "Үүрэг", en: "Role", kr: "역할" },
   perm_col_permission: { mn: "Эрхийн түвшин", en: "Permission", kr: "권한" },
   perm_empty: {
-    mn: "Эрх олгоогүй — бүх оператор энэ камерыг жагсаалт, төлөв, бичлэгт харна, харин шууд дүрсийг зөвхөн админ үзнэ.",
-    en: "No grants — every operator sees this camera in lists, health and playback, but live video is admin-only.",
-    kr: "부여된 권한 없음 — 모든 운영자가 목록·상태·재생에서 이 카메라를 볼 수 있지만, 실시간 영상은 관리자만 볼 수 있습니다.",
+    mn: "Эрх олгоогүй — энэ камерын бичлэг, төлөв, шууд дүрсийг зөвхөн админ харна.",
+    en: "No grants — only admins can see this camera: its recordings, health and live video.",
+    kr: "부여된 권한 없음 — 이 카메라의 녹화·상태·실시간 영상은 관리자만 볼 수 있습니다.",
   },
   perm_grant_title: { mn: "Эрх олгох", en: "Grant access", kr: "권한 부여" },
   perm_pick_user: { mn: "— Хэрэглэгч сонгох —", en: "— Pick user —", kr: "— 사용자 선택 —" },
@@ -489,9 +489,9 @@ export const T = {
   // ── Faces ──
   faces_title: { mn: "Илрүүлсэн царайнууд", en: "Detected faces", kr: "감지된 얼굴" },
   faces_subtitle: {
-    mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент.",
-    en: "Gallery of every detection. Latest 60 items.",
-    kr: "전체 감지 갤러리. 최근 60개.",
+    mn: "Бүх илрүүлэлтийн галерей. Сүүлийн 60 элемент. Зургууд пикселжсэн — нүүрийг зөвхөн батлагдсан reveal-ээр харна.",
+    en: "Gallery of every detection. Latest 60 items. Thumbnails are pixelated — faces are only shown through an approved reveal.",
+    kr: "전체 감지 갤러리. 최근 60개. 썸네일은 픽셀화되어 있으며 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다.",
   },
 
   // ── Search ──
@@ -1708,6 +1708,11 @@ export const T = {
     en: "Above your reveal level — locked",
     kr: "권한 수준 초과 — 잠김",
   },
+  face_masked_hint: {
+    mn: "Пикселжүүлсэн зураг — нүүрийг зөвхөн батлагдсан reveal-ээр харна",
+    en: "Pixelated preview — the face is only shown through an approved reveal",
+    kr: "픽셀화된 미리보기 — 얼굴은 승인된 공개(reveal)로만 볼 수 있습니다",
+  },
 
   // ── Human review queue (/review) ──
   review_title: { mn: "Хүний хяналт", en: "Human Review", kr: "수동 검토" },
@@ -1768,6 +1773,11 @@ export const T = {
   approvals_already_decided: { mn: "Энэ хүсэлтийг өөр админ аль хэдийн шийдсэн байна.", en: "This request was already decided by another admin.", kr: "이 요청은 이미 다른 관리자가 처리했습니다." },
   approvals_self: { mn: "Өөрийн хүсэлтийг өөрөө зөвшөөрөх боломжгүй. Бусад admin шийднэ.", en: "You cannot approve your own request. Another admin must decide.", kr: "본인 요청은 본인이 승인할 수 없습니다. 다른 관리자가 결정합니다." },
   approvals_ml_failed: { mn: "Батлагдсан ч ML service-ийг эхлүүлж чадсангүй", en: "Approved, but the ML service could not be started", kr: "승인되었지만 ML 서비스를 시작하지 못했습니다" },
+  approvals_audit_unavailable: {
+    mn: "Audit log-д бичиж чадсангүй — зөвшөөрөл хийгдээгүй. Дахин оролдоно уу.",
+    en: "The audit log could not be written — nothing was approved. Try again.",
+    kr: "감사 로그를 기록하지 못해 승인되지 않았습니다. 다시 시도하세요.",
+  },
   suspect_add_missing: { mn: "Нэр болон зураг заавал", en: "Name and photo are required", kr: "이름과 사진은 필수입니다" },
   suspect_add_ml_failed: { mn: "ML service-с embedding авсангүй", en: "Could not get an embedding from the ML service", kr: "ML 서비스에서 임베딩을 가져오지 못했습니다" },
   suspect_add_failed: { mn: "Сэжигтэн нэмэхэд алдаа гарлаа", en: "Could not add the suspect", kr: "용의자를 추가하지 못했습니다" },
@@ -2205,8 +2215,17 @@ export const T = {
   // ── live stream refusals (/api/ml/stream returns a `code`; the tile shows why) ──
   grid_stream_disabled: { mn: "Камер идэвхгүй байна", en: "Camera is disabled", kr: "카메라가 비활성화되어 있습니다" },
 
-  // ── live access (lib/live-access.ts): lists/health/playback are default-allow,
-  //    live video needs admin or a camera_permissions grant ──
+  // ── camera access: admin, or a camera_permissions row naming the viewer —
+  //    for lists, health and playback (default-deny since migration
+  //    20261207100000) and for live video (lib/live-access.ts) alike ──
+  // Shown wherever a non-admin can see no camera at all (lib/camera-visibility.ts).
+  cam_none_shared: {
+    mn: "Танд одоогоор ямар ч камер хуваалцаагүй байна. Камер үзэх эрхийг админаас хүснэ үү.",
+    en: "No camera has been shared with you yet. Ask an administrator to grant you access to a camera.",
+    kr: "아직 공유된 카메라가 없습니다. 관리자에게 카메라 접근 권한을 요청하세요.",
+  },
+  // Same fact in a figure's one-line hint (dashboard stat card / status row).
+  cam_none_shared_short: { mn: "Танд камер хуваалцаагүй байна", en: "No camera shared with you yet", kr: "공유된 카메라가 없습니다" },
   live_no_access: {
     mn: "Энэ камерын шууд дүрсийг үзэх эрх танд алга — админаас хүснэ үү",
     en: "You don't have live access to this camera — ask an administrator",
@@ -2214,9 +2233,9 @@ export const T = {
   },
   live_no_access_short: { mn: "Шууд эрхгүй", en: "No live access", kr: "실시간 권한 없음" },
   live_no_access_any: {
-    mn: "Танд аль ч камерын шууд дүрсийг үзэх эрх алга — админаас хүснэ үү. Камерын жагсаалт, бичлэг үзэх боломж хэвээр.",
-    en: "You don't have live access to any camera — ask an administrator. Camera lists and recordings stay available.",
-    kr: "어떤 카메라에도 실시간 영상 접근 권한이 없습니다 — 관리자에게 요청하세요. 카메라 목록과 녹화 영상은 계속 볼 수 있습니다.",
+    mn: "Танд аль ч камерын шууд дүрсийг үзэх эрх алга — админаас хүснэ үү.",
+    en: "You don't have live access to any camera — ask an administrator.",
+    kr: "어떤 카메라에도 실시간 영상 접근 권한이 없습니다 — 관리자에게 요청하세요.",
   },
   live_denied_disabled: {
     mn: "Камер идэвхгүй болсон тул шууд дүрс зогслоо",
@@ -2234,17 +2253,16 @@ export const T = {
   cam_live_users: { mn: "Шууд: {n} хэрэглэгч", en: "Live: {n} user(s)", kr: "실시간: 사용자 {n}명" },
   cam_live_unknown: { mn: "Шууд: тодорхойгүй", en: "Live: unknown", kr: "실시간: 알 수 없음" },
   cam_live_admins_only_tip: {
-    mn: "Энэ камерт шууд үзэх эрх хэнд ч олгогдоогүй тул шууд дүрсийг зөвхөн админ үзнэ. Жагсаалт, төлөв, бичлэг бүх операторт харагдсаар байна. Эрхийг «Эрх» хуудаснаас олгоно.",
-    en: "Nobody holds a live grant for this camera, so only admins can watch its live video. Lists, health and playback stay visible to every operator. Grant live access on the permissions page.",
-    kr: "이 카메라에 실시간 권한을 받은 사용자가 없어 실시간 영상은 관리자만 볼 수 있습니다. 목록·상태·재생은 모든 운영자에게 계속 표시됩니다. 권한 페이지에서 실시간 접근을 부여하세요.",
+    mn: "Энэ камерт хэнд ч эрх олгогдоогүй тул шууд дүрс, бичлэг, төлөвийг нь зөвхөн админ харна. Эрхийг «Эрх» хуудаснаас олгоно.",
+    en: "Nobody has been granted this camera, so only admins can see it — its live video, recordings and health. Grant access on the permissions page.",
+    kr: "이 카메라에 권한을 받은 사용자가 없어 실시간 영상·녹화·상태는 관리자만 볼 수 있습니다. 권한 페이지에서 접근 권한을 부여하세요.",
   },
-  // Rows exist (an auditor's, an admin's) but none lets anyone watch live:
-  // the list level is already restricted, so the default-allow sentence
-  // above would be false here.
+  // Rows exist (an auditor's, an admin's) but none names a viewer: the camera
+  // is just as admin-only as with no rows, and the page should say why.
   cam_live_admins_only_restricted_tip: {
-    mn: "Шууд дүрсийг зөвхөн админ үзнэ: энэ камерт эрхтэй хэрэглэгчдийн хэн нь ч шууд үзэх боломжгүй (аудитор шууд дүрс хэзээ ч үзэхгүй). Жагсаалт, төлөв, бичлэгийг зөвхөн «Эрх» хуудсанд буй хэрэглэгчид болон админууд харна.",
-    en: "Only admins can watch live: none of the users listed for this camera can (auditors never get live video). Lists, health and playback are restricted to the listed users and admins. Manage access on the permissions page.",
-    kr: "실시간 영상은 관리자만 볼 수 있습니다. 이 카메라에 등록된 사용자 중 실시간으로 볼 수 있는 사람이 없습니다(감사자는 실시간 영상을 볼 수 없음). 목록·상태·재생은 등록된 사용자와 관리자만 볼 수 있습니다. 권한 페이지에서 관리하세요.",
+    mn: "Энэ камерыг зөвхөн админ харна: «Эрх» хуудсанд буй хэрэглэгчдийн хэн нь ч хянагч биш (аудитор камерын дүрс хэзээ ч үзэхгүй). Хянагчид эрхийг «Эрх» хуудаснаас олгоно.",
+    en: "Only admins can see this camera: none of the users listed for it is a viewer (auditors never see camera video). Grant a viewer access on the permissions page.",
+    kr: "이 카메라는 관리자만 볼 수 있습니다. 등록된 사용자 중 뷰어가 없습니다(감사자는 카메라 영상을 볼 수 없음). 권한 페이지에서 뷰어에게 접근 권한을 부여하세요.",
   },
   cam_live_users_tip: {
     mn: "Камер идэвхтэй үед админууд болон эрх олгогдсон {n} хэрэглэгч шууд дүрсийг үзнэ. Эрхийг «Эрх» хуудаснаас удирдана.",
@@ -2256,16 +2274,16 @@ export const T = {
     en: "Could not read the live grants — open the permissions page.",
     kr: "실시간 권한 목록을 읽을 수 없습니다 — 권한 페이지를 여세요.",
   },
-  perm_levels_title: { mn: "Хандалтын хоёр түвшин", en: "Two levels of access", kr: "두 가지 접근 수준" },
+  perm_levels_title: { mn: "Энэ камерыг хэн харах вэ", en: "Who can see this camera", kr: "이 카메라를 볼 수 있는 사람" },
   perm_levels_lists: {
-    mn: "Жагсаалт, камерын төлөв, бичлэг: энд мөр байхгүй бол энэ камер бүх операторт харагдана. Эхний мөр нэмэгдмэгц зөвхөн жагсаалтад буй хэрэглэгчид (мөн админууд) харна.",
-    en: "Lists, camera health and playback: while this camera has no rows here, every operator sees it. The first row restricts it to the listed users (admins always see every camera).",
-    kr: "목록·카메라 상태·재생: 여기에 행이 없으면 모든 운영자가 이 카메라를 봅니다. 첫 행이 추가되면 목록의 사용자(와 관리자)만 볼 수 있습니다.",
+    mn: "Жагсаалт, камерын төлөв, бичлэг: админ үргэлж харна; хянагч зөвхөн энд өөрийн нэр бүхий мөртэй бол харна. Мөр байхгүй бол зөвхөн админ харна; нэг хэрэглэгчийн мөр бусдад юу ч олгохгүй.",
+    en: "Lists, camera health and recordings: admins always; a viewer only with a row here naming them. No rows means admin-only, and one user's row grants nobody else anything.",
+    kr: "목록·카메라 상태·녹화: 관리자는 항상 볼 수 있고, 뷰어는 여기에 본인 이름의 행이 있을 때만 볼 수 있습니다. 행이 없으면 관리자 전용이며, 한 사용자의 행은 다른 사람에게 아무 권한도 주지 않습니다.",
   },
   perm_levels_live: {
-    mn: "Шууд дүрс: админ үргэлж үзнэ; бусад нь зөвхөн энд мөртэй бол. Мөр байхгүй бол шууд дүрсийг зөвхөн админ үзнэ. Камер идэвхтэй байх ёстой; аудитор шууд дүрс хэзээ ч үзэхгүй.",
-    en: "Live video: admins always; everyone else only with a row here — no rows means live video is admin-only. The camera must also be enabled, and auditors never get live video.",
-    kr: "실시간 영상: 관리자는 항상, 그 외 사용자는 여기에 행이 있을 때만 볼 수 있습니다 — 행이 없으면 실시간 영상은 관리자 전용입니다. 카메라가 활성화되어 있어야 하며, 감사자는 실시간 영상을 볼 수 없습니다.",
+    mn: "Шууд дүрс: ижил дүрэм — админ үргэлж, бусад нь зөвхөн энд мөртэй бол — мөн камер идэвхтэй байх ёстой. Аудитор камерын дүрс хэзээ ч үзэхгүй.",
+    en: "Live video: the same rule — admins always, everyone else only with a row here — and the camera must also be enabled. Auditors never see camera video.",
+    kr: "실시간 영상: 같은 규칙입니다 — 관리자는 항상, 그 외 사용자는 여기에 행이 있을 때만 — 그리고 카메라가 활성화되어 있어야 합니다. 감사자는 카메라 영상을 볼 수 없습니다.",
   },
 
   // ── /users refusals (server actions return these strings verbatim) ──
@@ -3095,14 +3113,14 @@ export const T = {
   // visual-qa D
   // /cameras/<id>/permissions — one row per person, revoke removes all of them.
   perm_auditor_no_live: {
-    mn: "Шууд дүрсгүй — аудитор шууд дүрс үзэхгүй",
-    en: "No live video — auditors never get live video",
-    kr: "실시간 영상 없음 — 감사자는 실시간 영상을 볼 수 없음",
+    mn: "Юу ч олгохгүй — аудитор камерын дүрс үзэхгүй",
+    en: "Grants nothing — auditors never see camera video",
+    kr: "부여되는 권한 없음 — 감사자는 카메라 영상을 볼 수 없음",
   },
   perm_auditor_no_live_tip: {
-    mn: "Энэ мөр шууд дүрс олгохгүй: аудитор шууд дүрсний урсгалд хэзээ ч хүрэхгүй. Энэ нь зөвхөн камерыг жагсаалтад буй хэрэглэгчдээр хязгаарлаж байна.",
-    en: "This row grants no live video: auditors never reach the stream. It only keeps this camera restricted to the listed users.",
-    kr: "이 행은 실시간 영상을 부여하지 않습니다. 감사자는 실시간 영상에 접근할 수 없으며, 이 행은 카메라를 목록의 사용자로 제한할 뿐입니다.",
+    mn: "Энэ мөр юу ч олгохгүй: аудитор энэ камерын бичлэг, төлөв, шууд дүрсийг хэзээ ч харахгүй. Цуцалсан ч хэнд ч өөрчлөлт гарахгүй.",
+    en: "This row grants nothing: auditors never see this camera's recordings, health or live video. Revoking it changes nothing for anyone.",
+    kr: "이 행은 아무 권한도 부여하지 않습니다. 감사자는 이 카메라의 녹화·상태·실시간 영상을 볼 수 없으며, 취소해도 누구에게도 변화가 없습니다.",
   },
   perm_revoke_user: { mn: "Энэ хэрэглэгчийн эрхийг цуцлах", en: "Revoke this user's access", kr: "이 사용자의 권한 취소" },
   perm_revoke_confirm: {
@@ -3111,9 +3129,9 @@ export const T = {
     kr: "이 카메라에 대한 이 사용자의 모든 권한을 취소하시겠습니까?",
   },
   perm_revoke_last_confirm: {
-    mn: "Энэ бол камерын сүүлийн эрх: цуцалсны дараа бүх оператор энэ камерыг жагсаалт, төлөв, бичлэгт дахин харна (шууд дүрсийг зөвхөн админ үзнэ).",
-    en: "This is the camera's last grant: once it is gone, every operator sees this camera in lists, health and playback again (live video stays admin-only).",
-    kr: "이 카메라의 마지막 권한입니다. 취소하면 모든 운영자가 목록·상태·재생에서 이 카메라를 다시 보게 됩니다(실시간 영상은 관리자 전용으로 유지).",
+    mn: "Энэ бол камерын сүүлийн эрх: цуцалсны дараа энэ камерын бичлэг, төлөв, шууд дүрсийг зөвхөн админ харна.",
+    en: "This is the camera's last grant: once it is gone, only admins can see this camera — its recordings, health and live video.",
+    kr: "이 카메라의 마지막 권한입니다. 취소하면 이 카메라의 녹화·상태·실시간 영상은 관리자만 볼 수 있습니다.",
   },
   perm_revoked: { mn: "Эрх цуцлагдлаа", en: "Access revoked", kr: "권한이 취소되었습니다" },
   perm_err_grant: { mn: "Эрх олгож чадсангүй", en: "Could not grant access", kr: "권한을 부여하지 못했습니다" },

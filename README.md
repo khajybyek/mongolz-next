@@ -39,7 +39,8 @@ through the ML service and are **not** masked. The
 per-camera grant and `STREAM_VIEWED` audit rows stay as defence in depth
 against missed detections: an admin passes, any other role needs a
 `camera_permissions` row, and that table is empty in production
-(`docs/audits/2026-09-08-full-audit.mn.md`).
+(`docs/audits/2026-09-08-full-audit.mn.md`). The same grant decides who sees
+a camera's recordings and health at all (default-deny, see below).
 
 ---
 
@@ -100,7 +101,10 @@ outside the EU, so the Art. 44 basis for EU subjects is unchanged.
 - Second admin approves at `/reveal-approvals` (approver ≠ requester)
 - `reveal_job.run()` refuses any status outside {queued, approved, processing}
 - Every reveal logs requester + approver + scope (time window + face ids) to
-  the audit hash-chain
+  the audit hash-chain; the `REVEAL_REQUEST` / `REVEAL_APPROVE` rows are
+  written before the job is created / queued and `claim_reveal_job()` runs a
+  job only while both exist, matched by `audit_log.subject_id` = the job id
+  (20261206120000, 20261207120000)
 - **Exception (owner decision, [ADR 0003 amendment](docs/adr/0003-four-eyes-reveal-approval.md#amendment--2026-09-30-the-super-admin-reveals-without-a-second-admin)):**
   the super admin's own reveal is inserted `queued`, `approval_required = false`,
   approved by the requester, and starts at once. It needs a TOTP step-up (not a
@@ -120,21 +124,39 @@ outside the EU, so the Art. 44 basis for EU subjects is unchanged.
   `/playback`, reveal modal) consume crops through `<FaceThumb faceId>` →
   the unified endpoint
 
-### Per-camera authorisation for live video — enforced
+### Per-camera authorisation — default-deny, lists and live alike
+- `private.user_can_see_camera()` (migration `20261207100000`) answers true for
+  an admin, and for a viewer only when a `camera_permissions` row names them
+  for that camera (`view` and `operate` grant the same). No rows means
+  admin-only; a row for another user grants nothing; auditors never see a
+  camera. Until that migration a camera with no rows was visible to every
+  operator.
+- The RLS policies on `cameras`, `recordings` (and the `recordings` bucket in
+  `storage.objects`), `recording_privacy_spans` and `masking_schedules`, and
+  the `camera_health()` RPC, all go through it. A recording without a camera
+  (browser upload, deleted camera) is visible to admins and to the uploader
+  recorded in `upload_jobs`. `faces` and `alerts` stay admin-only.
 - The HLS playlist and every segment run the same check: the camera must be
   `enabled`, an admin passes, and every other role needs a row naming them in
-  `camera_permissions` for that camera
-- `user_can_see_camera()` is still called first (it mirrors the RLS helper) but
-  it is default-allow by design, so the route adds the explicit-grant rule on
-  top. Grants are managed at `/cameras/<id>/permissions`
+  `camera_permissions` for that camera — read directly by the route as well
+  as through `user_can_see_camera()`
 - A refusal returns 403 with `code` = `camera_disabled` /
   `camera_not_authorized` / `permission_check_failed` and writes a
-  `STREAM_DENIED` audit row; a successful view writes `STREAM_VIEWED`
-  (one row per operator per camera per 5 minutes)
+  `STREAM_DENIED` audit row (a camera the caller cannot see answers
+  `camera_not_authorized`; the row is written only if the camera exists); a
+  successful view writes `STREAM_VIEWED` (one row per operator per camera per
+  5 minutes)
+- **Granting access:** an admin opens `/cameras/<id>/permissions` (the
+  "Live: …" badge on `/cameras` links there), picks a viewer and grants
+  `View` — a TOTP step-up is asked for. Revoking needs no step-up (one
+  confirmation) and only ever narrows access. A viewer
+  with nothing shared sees "No camera has been shared with you" on
+  `/playback`, `/grid`, `/wall`, `/live` and the dashboard
 - Live frames are masked by the same detection-based `FaceMasker` as playback
   (since `1ff609b`); a face the detector misses is still visible, so this gate
   stays as defence in depth — `camera_permissions` is empty in production,
-  which means no live video for non-admins rather than live video for everyone
+  which means no camera at all for non-admins rather than every camera for
+  everyone
 
 ### Privacy schedules — tightening only (ADR 0012)
 - Per-camera time windows at `/cameras/<id>/schedule` (Asia/Seoul, weekday
@@ -229,13 +251,13 @@ to stay within Vercel's 4.5 MB body cap on Hobby.
 | 7. 4-eyes reveal | approver ≠ requester, defended at 3 layers (web, CHECK, claim RPC); the one exception is the super admin's own reveal (ADR 0003 amendment) — DB trigger + claim-time re-check, TOTP step-up, audit row, real-time notice, kill switch |
 | 8. Reveal authority | hash-chain `K_index` forward-only (ADR 0009) — settable from `/users`; an admin cannot change their own level nor grant a level below their own (closed in `f341c2f`). Every profile is still level 0 (checked 2026-09-23) |
 | 9. Crops encrypt-only | new faces never upload a plaintext crop to Storage (Tier 2) |
-| 10. Audit hash-chain | tamper-evident; `verify_audit_chain()` SQL helper. Covers every privileged mutation, every auth/step-up event, and the personal-data read paths (sealed-crop decrypt, playback view, live-stream playlist, 1:N search, re-id trail, alert CSV export, reveal-output download — `lib/audit.ts`), collapsed to one row per user per object per 5 min. Does **not** cover page views, dashboard aggregates, HLS segments, the audit-log CSV export, or direct PostgREST reads — those reads are now gated by the data-tier second factor (row 16), but they are still not recorded |
+| 10. Audit hash-chain | tamper-evident; `verify_audit_chain()` SQL helper; head anchored daily outside the DB (RFC 3161). Rows since 2026-12-07 use hash version 2 (length-prefixed fields covering every column — ADR 0004 amendment); older rows keep the `concat_ws('\|')` formula, which omits `ip`/`id`. Only the server writes rows (no browser write grant). Covers every privileged mutation, every auth/step-up event, and the personal-data read paths (sealed-crop decrypt, playback view, live-stream playlist, 1:N search, re-id trail, alert CSV export, reveal-output download — `lib/audit.ts`), collapsed to one row per user per object per 5 min. Does **not** cover page views, dashboard aggregates, HLS segments, the audit-log CSV export, or direct PostgREST reads — those reads are now gated by the data-tier second factor (row 16), but they are still not recorded |
 | 11. Storage RLS | every data bucket private (`recordings`, `faces`, `suspects`, `revealed`, `alert-screenshots`); `branding` is public by design (logo + icons only); signed URLs ≤30min where needed |
 | 12. CSP + nonce | strict; violations forwarded to Sentry via `/api/csp-report` |
 | 13. FastAPI `/docs` | disabled in production (`ALLOW_API_DOCS=1` to re-enable) |
 | 14. Dual-key crypto | `ML_ENCRYPTION_KEY_PREV` fallback during rotation |
 | 15. Webhook HMAC | SHA-256 signing for generic destinations |
-| 16. Second factor at the data tier | RLS restrictive policies AND `private.mfa_ok()` on the ten personal-data tables (`faces`, `alerts`, `recordings`, `cameras`, `suspects`, `clusters`, `reveal_jobs`, `audit_log`, `webhooks`, `camera_sessions`), the admin-writable configuration tables (`retention_policies`, `alert_rules`, `privacy_zones`, `masking_schedules`, `camera_permissions`), `storage.objects`, and inside the four SECURITY DEFINER RPCs, which RLS cannot reach. If a profile has TOTP enabled, its token must carry an `amr` method other than `password` — so an admin password plus the public anon key can no longer read or write through PostgREST — and, since 2026-09-28, its `session_id` must be bound in `private.mfa_sessions`, which only the login flows write (service-role `bind_mfa_session`) right after a verified TOTP code, recovery code or passkey — so a magic-link / recovery session from a hijacked admin mailbox reads nothing either; an unbound session is signed out by the web (`/login?error=session_rebind`). Fails open when a claim is unreadable; `profiles` and the auth-flow tables are deliberately not gated; kill switch `update private.security_settings set mfa_required = false` (ADR 0011, `docs/adr/0011-mfa-at-the-data-tier.md`) |
+| 16. Second factor at the data tier | RLS restrictive policies AND `private.mfa_ok()` on the ten personal-data tables (`faces`, `alerts`, `recordings`, `cameras`, `suspects`, `clusters`, `reveal_jobs`, `audit_log`, `webhooks`, `camera_sessions`), the admin-writable configuration tables (`retention_policies`, `alert_rules`, `privacy_zones`, `masking_schedules`, `camera_permissions`), `storage.objects`, and inside the four SECURITY DEFINER RPCs, which RLS cannot reach. If a profile has TOTP enabled, its token must carry an `amr` method other than `password` — so an admin password plus the public anon key can no longer read or write through PostgREST — and, since 2026-09-28, its `session_id` must be bound in `private.mfa_sessions`, which only the login flows write (service-role `bind_mfa_session`) right after a verified TOTP code, recovery code or passkey — so a magic-link / recovery session from a hijacked admin mailbox reads nothing either; an unbound session is signed out by the web (`/login?error=session_rebind`). Fails closed for user requests whose claims cannot be read (since 2026-12-07, migration `20261207110000`; service role, cron and direct SQL unchanged); `profiles` and the auth-flow tables are deliberately not gated; kill switch `update private.security_settings set mfa_required = false` (ADR 0011, `docs/adr/0011-mfa-at-the-data-tier.md`) |
 | 17. Privacy schedules | tightening only (ADR 0012): `private` windows turn off the recognition step at capture (no embeddings, face rows, crops or alerts; every masking path uses the detector alone for those frames) and block reveal of footage captured in them; no setting can un-mask video. Loosening needs a TOTP step-up + admin notification + audit row; `masking_schedules` is service-role-write only; capture-time facts live in `recording_privacy_spans` (not on `recordings`, which `authenticated` cannot UPDATE) and travel with each segment's delivery; the ML side fails closed after 10 min without a readable schedule |
 
 ---
@@ -414,7 +436,8 @@ Full start-to-finish audit (DB → auth → API → UI → ML). Highlights:
 - **0011 — Second factor at the data tier** (`docs/adr/0011-mfa-at-the-data-tier.md`):
   restrictive RLS policies require `private.mfa_ok()`, so a TOTP account's
   password-only token reaches no personal data; amended 2026-09-28 with session
-  binding, so neither does an e-mail-minted (magic-link / recovery) session.
+  binding, so neither does an e-mail-minted (magic-link / recovery) session;
+  amended 2026-12-07 to fail closed for user tokens it cannot read.
 - **0012 — Privacy schedules can only tighten protection**
   (`docs/adr/0012-privacy-schedules-tightening-only.md`): `standard` / `private`
   modes evaluated at capture time; `private` turns the recognition step off and
@@ -437,7 +460,7 @@ RPC, so `khajybyek` and `khajybyek@gmail.com` both work.
 | Role | Scope |
 |---|---|
 | `admin` | full CRUD; reveal_level set per profile (0 = director) |
-| `viewer` | recordings + live; view-only NVR grid/wall (no start/stop); aggregate camera health only — no face crops or ids; no reveal. Live video only for cameras with a `camera_permissions` grant for that viewer (lists, health and playback stay default-allow); other tiles show a locked "ask an administrator" state |
+| `viewer` | recordings + live; view-only NVR grid/wall (no start/stop); aggregate camera health only — no face crops or ids; no reveal. Only cameras with a `camera_permissions` grant for that viewer — lists, health, playback and live alike (default-deny since migration `20261207100000`), plus their own browser uploads; with no grant the pages say "ask an administrator" |
 | `auditor` | only `/audit*`; middleware blocks every other path |
 | `super_admin` | DB-locked flag; cannot be demoted/deleted via app or SQL by anyone except postgres / service_role / supabase_admin |
 

@@ -58,7 +58,16 @@ interface Camera {
 
 type Mode = "device" | "phone" | "cctv" | "file";
 
-export function LiveCameraView({ cameras, canControl }: { cameras: Camera[]; canControl: boolean }) {
+export function LiveCameraView({
+  cameras,
+  canControl,
+  noneShared = false,
+}: {
+  cameras: Camera[];
+  canControl: boolean;
+  /** A non-admin with no camera shared with them at all (lib/camera-visibility.ts). */
+  noneShared?: boolean;
+}) {
   const { t } = useT();
   const [mode, setMode] = useState<Mode>(() => (cameras.length > 0 ? "cctv" : "device"));
   const [recordingBusy, setRecordingBusy] = useState(false);
@@ -82,7 +91,7 @@ export function LiveCameraView({ cameras, canControl }: { cameras: Camera[]; can
 
       {mode === "device" && <DeviceCameraView onBusyChange={setRecordingBusy} />}
       {mode === "phone" && <PhoneIpWebcamView />}
-      {mode === "cctv" && <CctvView cameras={cameras} canControl={canControl} />}
+      {mode === "cctv" && <CctvView cameras={cameras} canControl={canControl} noneShared={noneShared} />}
       {mode === "file" && <FileUploadView />}
     </div>
   );
@@ -730,7 +739,15 @@ function PhoneIpWebcamView() {
 // ────────────────────────────────────────────────────
 // 3. IP CCTV — RTSP Python ML service-аар HLS-руу хөрвүүлэх
 // ────────────────────────────────────────────────────
-function CctvView({ cameras, canControl }: { cameras: Camera[]; canControl: boolean }) {
+function CctvView({
+  cameras,
+  canControl,
+  noneShared,
+}: {
+  cameras: Camera[];
+  canControl: boolean;
+  noneShared: boolean;
+}) {
   const { t } = useT();
   const [active, setActive] = useState<string | null>(null);
   const [ticket, setTicket] = useState<string | null>(null);
@@ -910,7 +927,7 @@ function CctvView({ cameras, canControl }: { cameras: Camera[]; canControl: bool
 
         {cameras.length === 0 && (
           <p className="text-xs text-text-muted py-4 text-center">
-            {t("live_no_cameras_msg")}
+            {noneShared ? t("cam_none_shared") : t("live_no_cameras_msg")}
             {canControl && (
               <>
                 <br />

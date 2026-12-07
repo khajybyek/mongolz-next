@@ -339,7 +339,9 @@ Every change is either **loosening** (it allows more identification) or
   everything. A stolen admin token therefore cannot loosen a schedule through
   PostgREST and skip the step-up. The admin write policies are dropped. The
   operator read policy and the restrictive second-factor policy (migration
-  `20260908110000`, ADR 0011) stay.
+  `20260908110000`, ADR 0011) stay. (Since migration `20261207100000` the
+  operator read policy only returns windows of cameras the reader can see:
+  admins, or a viewer with a `camera_permissions` row for the camera.)
 
 ### Migration `20260928100000_privacy_schedules_enforced.sql`
 

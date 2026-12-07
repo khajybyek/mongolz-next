@@ -740,10 +740,14 @@ class RevealProcessor:
         if hasattr(self, "_masker"):
             del self._masker
 
-        # 10 frame тутамд detect (хурдасгана — Railway CPU дээр)
+        # Identity match every 5th frame — the same cadence as the masker's
+        # InsightFace pass on normal playback. Between matches the target's
+        # exemption is carried by FaceMasker.mask_reveal, which follows the
+        # target through this frame's detections and drops it on any
+        # ambiguity, so a bystander is never shown in a stale target box.
         frame_idx = 0
-        detect_every = 10
-        last_match_boxes: list[tuple[int, int, int, int]] = []
+        detect_every = 5
+        matched_now: list[tuple[int, int, int, int]] | None = None
         progress_step = max(1, total_frames // 20)  # 20 удаа progress update
         last_progress_update = 0
         # ADR 0012 bookkeeping: in-scope frames, and those withheld because
@@ -781,6 +785,7 @@ class RevealProcessor:
                 # revealed. Checked on EVERY frame — boxes matched on an
                 # earlier standard frame are not carried into it either.
                 protected = protection is not None and protection.covers(frame_time_sec)
+                matched_now = None
                 if in_scope:
                     scope_frames += 1
                 if protected:
@@ -788,32 +793,36 @@ class RevealProcessor:
                         withheld_frames += 1
                         if protection.covered_by_spans(frame_time_sec):
                             withheld_by_span += 1
-                    last_match_boxes = []
+                    matched_now = []
                     # Match again on the first frame after the stretch.
                     redetect = True
-                elif frame_idx % detect_every == 0 or redetect:
+                elif frame_idx == 0 or (frame_idx + 1) % detect_every == 0 or redetect:
+                    # (frame_idx + 1) % 5 == 0 is the masker's InsightFace frame,
+                    # so the matched box and a fresh detection share a frame.
                     redetect = False
                     if in_scope:
                         # Re-compute матч хэсгүүд — олон target-аас аль нэг нь тохирвол keep
-                        last_match_boxes = self._find_target_boxes(
+                        matched_now = self._find_target_boxes(
                             frame, target_embeddings, threshold
                         )
                         # Privacy zones filter — bbox center нь зон руу орсон
                         # match-ыг reveal-аас хасна. ADR-0003 + privacy_zones
                         # never_reveal=true row-уудаар.
-                        if privacy_zones and last_match_boxes:
-                            last_match_boxes = self._filter_by_privacy_zones(
-                                last_match_boxes, privacy_zones, w, h
+                        if privacy_zones and matched_now:
+                            matched_now = self._filter_by_privacy_zones(
+                                matched_now, privacy_zones, w, h
                             )
                     else:
                         # Scope-аас гадуур: бүх face-ыг блюртэй үлдээх → match-гүй
-                        last_match_boxes = []
+                        matched_now = []
+                if not in_scope:
+                    matched_now = []
 
                 # Бүх нүүрийг blur, сонгосон бүс л original үлдэх (Haar only — fast)
                 # Scope-аас гадуур / privacy mode үед keep хоосон тул бүгд masked.
                 output = self._selective_blur(
                     frame,
-                    last_match_boxes if in_scope and not protected else [],
+                    matched_now,
                     identify=not protected,
                 )
 
@@ -1062,11 +1071,16 @@ class RevealProcessor:
     def _selective_blur(
         self,
         frame: np.ndarray,
-        keep_boxes: list[tuple[int, int, int, int]],
+        keep_boxes: list[tuple[int, int, int, int]] | None,
         *,
         identify: bool = True,
     ) -> np.ndarray:
-        """Mask every detected face except the reveal targets (keep_boxes).
+        """Mask every detected face except the reveal targets.
+
+        ``keep_boxes`` are target boxes matched on THIS frame, ``[]`` when
+        nothing may be revealed, or ``None`` on a frame without a match (the
+        masker then carries the previous exemption only while it stays
+        unambiguous — see ``FaceMasker.mask_reveal``).
 
         Uses the shared FaceMasker (Haar every frame + InsightFace every Nth
         + persistence cache), so a non-target person is protected at least as
@@ -1086,9 +1100,10 @@ class RevealProcessor:
                 haar_min_size=(20, 20),
                 pad_ratio=0.35,
                 fail_closed=True,
+                merge_iou=0.7,
             )
         self._masker.embeddings_allowed = identify
-        return self._masker.mask(frame, keep_boxes)
+        return self._masker.mask_reveal(frame, keep_boxes)
 
     @staticmethod
     def _draw_watermark(

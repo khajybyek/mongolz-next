@@ -1,6 +1,6 @@
 # 0011 — Prove the second factor at the data tier
 
-* **Status:** Accepted (amended 2026-09-28: session binding)
+* **Status:** Accepted (amended 2026-09-28: session binding; amended 2026-12-07: fails closed for end-user requests)
 * **Date:** 2026-09-08
 * **Relates to:** [0005](0005-supabase-rls-as-authorization.md) (RLS as the authorization boundary), [0006](0006-step-up-totp-reauth.md) (step-up TOTP)
 * **Fixes:** finding 4.1 of `docs/audits/2026-09-08-full-audit.mn.md`
@@ -91,6 +91,13 @@ than a password.**
 
    Fail open on "cannot determine", fail closed on "determined and not allowed".
 
+   > **Superseded for end-user requests on 2026-12-07.** A request running as
+   > `authenticated` (or whose claims say so) is now refused on every
+   > "cannot determine" row of this table; a profile without TOTP still
+   > passes, a missing profile no longer does, and `service_role` claims are
+   > not trusted on such a request; see
+   > [Fail closed for end-user requests](#fail-closed-for-end-user-requests-2026-12-07).
+
 2. **Attached as RESTRICTIVE policies**, one per table, rather than by editing
    the existing `USING` clauses. Postgres ANDs restrictive policies with the
    permissive ones, so every existing condition (`private.is_admin()`,
@@ -128,9 +135,10 @@ than a password.**
    ```
 
    Effective on the next statement; re-arm with `true`. If the table is missing
-   or unreadable, `mfa_ok()` returns true. Re-running the migration does not
-   re-arm a disabled switch (`ON CONFLICT DO NOTHING`), so a `db push` during an
-   incident cannot silently turn enforcement back on.
+   or unreadable, `mfa_ok()` returns true (since 2026-12-07 only for internal
+   callers; an end user gets the secure default, i.e. enforced). Re-running the
+   migration does not re-arm a disabled switch (`ON CONFLICT DO NOTHING`), so a
+   `db push` during an incident cannot silently turn enforcement back on.
 
 4. **`public.mfa_status()`** — a read-only diagnostic exposed as
    `/rest/v1/rpc/mfa_status`, returning only `{amr_present, methods, aal,
@@ -138,6 +146,8 @@ than a password.**
    token actually carrying `amr`; if a future GoTrue release stopped emitting
    it, `mfa_ok()` would fail open and the gate would become a silent no-op. This
    makes that observable from a real session in one call, without a deploy.
+   (Since 2026-12-07 the same release would instead empty the console of every
+   TOTP admin — loud, not silent; the kill switch is the remedy.)
 
 ## Alternatives considered
 
@@ -209,6 +219,8 @@ Next.js.
 * The gate **fails open** by construction. If a token arrives without a
   readable `amr` claim, access is allowed. That is the deliberate trade against
   locking out the operator, and it is why `public.mfa_status()` exists.
+  *Reversed for end-user requests on 2026-12-07* (see the section at the end):
+  the lock-out risk is now handled by the kill switch, not by the default.
 * Direct PostgREST reads still leave no audit row (audit finding, §3 of
   `docs/COMPLIANCE.md`). This bounds *who* can make them; it does not record
   them.
@@ -310,10 +322,12 @@ before minting it. So the server writes that down:
 | Any session minted before the migration, or by the new web before it | allow | refuse → web signs it out once, re-login binds |
 | Token of a signed-out session (not yet expired) | allow | refuse (binding cascaded away) |
 | `amr = [password]`, bound or not | refuse | refuse |
-| No readable `session_id` claim | allow | **allow** — fail open, cannot determine |
+| No readable `session_id` claim | allow | **allow** — fail open, cannot determine (**refuse** since 2026-12-07) |
 | `mfa_session_binding = false` or `mfa_required = false` | — | allow; `mfa_session_bound` answers true, the web stops forcing re-logins |
 
-**Why fail open on a missing `session_id`.** GoTrue writes `session_id` into
+**Why fail open on a missing `session_id`** (reversed on 2026-12-07 for
+end-user requests — the same signature argument now says nothing legitimate
+is refused). GoTrue writes `session_id` into
 every access token it issues for a user session and the claim is covered by
 the signature, so only hand-built claims (direct SQL, tests) reach that
 branch — the same trade as the missing-`amr` branch. `public.mfa_status()`
@@ -393,3 +407,117 @@ a mutant reporting `false` for everyone is caught), and
 `__tests__/claude-analysis-gate.test.ts` pins the verdict handling (fail
 closed on errors and odd shapes), the quota and the order gate → quota →
 audit row → context read → model call in `index.ts` (`deno check` clean).
+
+## Fail closed for end-user requests (2026-12-07)
+
+Migration `20261207110000_mfa_ok_fail_closed.sql`. Until now every branch of
+`mfa_ok()` that could not decide answered **allow**: settings unreadable,
+claims missing or malformed, no `sub`, `amr` missing / not an array / empty /
+unparseable, no `session_id`, a lookup that raised. The gate sits on
+RESTRICTIVE policies of 16 public tables and `storage.objects`, on the
+policies of 10 more (the incident tables, `face_search_presets`,
+`edge_agents`, `edge_ingest_events`, `upload_jobs`) and inside 12 SECURITY
+DEFINER RPCs, so "cannot decide" meant "allow whatever the role grants" — and
+the token whose claims the gate cannot read is the one it should trust least.
+The trade written down on 2026-09-08 ("a control that locks the operator out
+is worse than the hole") is now carried by the kill switch, which needs no
+deploy, instead of by the default.
+
+**Who is an end user.** The request runs as the `authenticated` database role
+— `current_setting('role')`, which PostgREST, Storage and Realtime
+(`realtime.apply_rls`) set from the verified token on every user request and
+which SECURITY DEFINER leaves alone (only `current_user` changes) — or its
+claims say `role = authenticated`. Everything else keeps the previous verdicts
+exactly: `service_role` (Next server, ML service, the edge functions' service
+clients, the anomaly-sweep cron calling `camera_anomaly_scores()`), `postgres`
+/ `pg_cron` (all four jobs run as `postgres` and call no gated function) /
+migrations / SQL editor / GoTrue triggers, and `anon` (which can execute
+neither `mfa_ok()` nor any function calling it; every gated policy is `TO
+authenticated`). On the end-user path the claims' `role` is no longer
+trusted: an `authenticated` request whose claims say `service_role` is judged
+like any user.
+
+| End-user request | Before | Now |
+|---|---|---|
+| `mfa_required = false` | allow | allow |
+| Settings unreadable (table / column gone, error) | allow | secure defaults: both switches on |
+| Settings row missing | enforce | enforce |
+| Claims absent, not JSON, not an object | allow | **refuse** |
+| `sub` absent or not a uuid | allow | **refuse** |
+| No profile row for `sub` | allow | **refuse** |
+| Profile without TOTP (viewer, auditor, admin not enrolled) | allow | allow — policy, not fail-open |
+| TOTP, `amr` absent / not an array / empty | allow | **refuse** |
+| TOTP, an `amr` entry without a readable method | allow | **refuse** |
+| TOTP, every `amr` entry is `password` | refuse | refuse |
+| TOTP, `mfa_session_binding = false` | allow | allow |
+| TOTP, `session_id` absent or not a uuid | allow | **refuse** |
+| TOTP, session not bound (or bound to another user) | refuse | refuse |
+| TOTP, binding lookup raised | allow | **refuse** |
+| Any other error | allow / error | **refuse** |
+| TOTP, non-password `amr` and a bound session | allow | allow |
+
+The function never returns NULL (the RPC gates are `IF NOT mfa_ok()`, which a
+NULL would pass). The two switch columns are read separately, so one of them
+disappearing never disarms the other. `public.mfa_session_bound()` (the web
+loader's question) follows the same switch semantics, so an unbound TOTP
+session is sent back to `/login` rather than shown an empty console when the
+settings cannot be read.
+
+**Why no legitimate flow is refused.** Every user token the app uses is a
+GoTrue access token for a real session and carries `sub`, `role`, `aal`, `amr`
+and `session_id`. TOTP, recovery-code and passkey logins mint with
+`generateLink + verifyOtp` and bind through `bindMintedSession`, which already
+FAILS the login when the token has no `session_id` — so every TOTP session
+since 2026-09-28 has proven the claim. Viewers, auditors and admins without
+TOTP pass on the profile whatever the token says. Step-up and TOTP disable
+verify passwords with throwaway clients and never re-mint the browser session;
+TOTP enrolment signs the old session out. A refresh keeps `session_id` and the
+session's AMR. Realtime and Storage pass the full JWT payload as
+`request.jwt.claims`. `claude-analysis` asks `public.mfa_status()` with the
+caller's token (unchanged), `telegram-alerts` does not query the database, and
+the ML service uses only the service role. Newly refused: hand-built or
+third-party tokens signed with the project secret that leave out `sub`, `amr`
+or `session_id`, and tokens of users whose profile row is gone.
+
+**What it costs.** If GoTrue ever stopped emitting `amr` or `session_id`, or a
+future login path forgot to bind, every TOTP admin would see an empty console
+(viewers and auditors would not notice). That is loud rather than silent, and
+`public.mfa_status()` names the missing claim. Remedy without a deploy:
+`update private.security_settings set mfa_required = false, …` as `postgres`
+(RUNBOOK §2.4 "Break-glass: TOTP admins see an empty console"); if the
+settings table itself is broken, re-create `mfa_ok()` as `select true` (the
+break-glass statement is in the migration header). The session loader still
+treats a token without a `session_id` claim as "unknown" and does not sign it
+out — such a token cannot come from GoTrue, so the data tier refusing it is
+the whole answer.
+
+**Rollback.** Re-create `private.mfa_ok()` (section 5) and
+`public.mfa_session_bound()` (section 4) from
+`20260928120000_mfa_session_binding.sql` verbatim; nothing else changed.
+Database only, no deploy order: no web, ML or edge-function change.
+
+**Verification (2026-12-07).** `supabase/tests/mfa_ok_fail_closed.test.sql` on
+a throwaway local project (Postgres 17): attributes and grants, every gated
+policy `TO authenticated`, no anon-executable caller, one assertion per
+end-user branch, the claims-role rule in both directions, the internal
+callers' previous answers (including the profile-lookup error still being
+raised for them), both kill switches, a missing row, an unreadable table, a
+dropped switch column, a failing binding lookup and profile lookup, RLS on
+`faces`, `camera_health()` as `authenticated` (bound → rows; no `session_id`
+→ "second factor required"; `service_role` claims on an `authenticated`
+request → refused) and `camera_anomaly_scores()` as `service_role`. The
+previous functions and 28 mutants of the new ones were each caught.
+`security_functions`, `mfa_session_binding` and `privacy_schedule` tests were
+updated where they encoded the old fail-open answers (a TOTP token without a
+`session_id` claim used to be accepted). End to end against local GoTrue
+v2.196.0 (the production version), PostgREST v14.10 and Postgres 17.6.1.111
+(30 of 30 checks): a viewer's password-grant token still reads cameras; the
+app's mint (`generate_link` magiclink + `verify` with `token_hash`) carries
+`sub`, `amr = [otp]` and `session_id`, reads nothing until
+`bind_mfa_session`, then reads the face and `camera_health()`; a refresh keeps
+`session_id` and `amr`; tokens hand-signed with the project secret that drop
+`session_id`, `amr` or `sub` (or carry `amr = []`) read nothing, while those
+without `session_id` or `amr`, or with `amr = []`, read the face under the
+previous function; the service role still
+reads and runs `camera_anomaly_scores()`; sign-out still empties the
+unexpired token.

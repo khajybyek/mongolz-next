@@ -1,9 +1,9 @@
 /**
  * /cameras/<id>/permissions lists PEOPLE, not rows (2026-09-30 visual QA):
  *  - one table row per user, whatever kinds they hold (both grant the same)
- *  - only viewers are offered a grant — admins watch everything anyway and
- *    auditors never get live video (requireUserApi is admin | viewer only)
- *  - a legacy auditor row is labelled as giving no live video
+ *  - only viewers are offered a grant — admins see everything anyway and
+ *    auditors never see camera video (default-deny helper, requireUserApi)
+ *  - a legacy auditor row is labelled as granting nothing
  *  - roles and levels render translated, never as raw database values
  */
 import fs from "node:fs";
@@ -85,7 +85,7 @@ describe("who can be offered a grant", () => {
     for (const role of ["auditor", "admin", null, undefined, ""]) expect(isGrantableRole(role)).toBe(false);
   });
 
-  it("an auditor row is flagged as giving no live video; a viewer row is not", () => {
+  it("an auditor row is flagged as granting nothing; a viewer row is not", () => {
     expect(grantHasNoLiveEffect("auditor")).toBe(true);
     expect(grantHasNoLiveEffect("viewer")).toBe(false);
   });
@@ -126,8 +126,19 @@ describe("translated labels", () => {
       expect(t("perm_auditor_no_live", lang).length).toBeGreaterThan(0);
       expect(t("perm_revoke_last_confirm", lang).length).toBeGreaterThan(0);
     }
-    expect(t("perm_auditor_no_live", "en")).toMatch(/no live video/i);
-    expect(t("perm_revoke_last_confirm", "en")).toMatch(/every operator/);
+    // Default-deny (migration 20261207100000): an auditor row grants nothing,
+    // and the last grant leaves the camera to admins — not to every operator.
+    expect(t("perm_auditor_no_live", "en")).toMatch(/grants nothing/i);
+    expect(t("perm_revoke_last_confirm", "en")).toMatch(/only admins can see this camera/);
+    for (const lang of LANGS) {
+      for (const key of ["perm_revoke_last_confirm", "perm_empty", "perm_levels_lists"] as const) {
+        expect({ key, lang, text: t(key, lang) }).toEqual({
+          key,
+          lang,
+          text: expect.not.stringMatching(/every operator|бүх оператор|모든 운영자/),
+        });
+      }
+    }
   });
 
   it("the mn / kr role copy uses the role names, not English words", () => {

@@ -7,7 +7,7 @@
  * visible, so this path keeps the strictest authorization and a trace as
  * defence in depth. Both were missing before the 2026-09-08 audit (when the
  * live feed was still unmasked) — `camera_permissions` is empty in production
- * and `user_can_see_camera` treats "no rows" as unrestricted, so any
+ * and `user_can_see_camera` then treated "no rows" as unrestricted, so any
  * authenticated non-admin could watch any enabled camera, silently.
  *
  * Rules enforced here:
@@ -16,15 +16,19 @@
  *   • Admins pass (they can grant themselves anything anyway; the ledger is
  *     the control for them).
  *   • A non-admin needs an explicit `camera_permissions` row for that camera.
- *     "No rows anywhere" is *not* consent to watch faces live. This is
- *     deliberately stricter than the RLS helper, which stays as it is because
- *     changing it would change row visibility across the whole database.
+ *     "No rows anywhere" is *not* consent to watch faces live. Since migration
+ *     20261207100000 the RLS helper applies the same default-deny rule, so the
+ *     camera row itself is invisible without a grant; the explicit row check
+ *     below stays as defence in depth.
+ *   • A camera the caller cannot see answers 403 camera_not_authorized —
+ *     the same for a camera that does not exist, so the reply is no
+ *     existence oracle. Only refusals of a real camera reach the ledger.
  *   • Watching is recorded (STREAM_VIEWED) and so is being turned away
  *     (STREAM_DENIED), throttled so a polling player cannot flood the ledger.
  */
 
 import { NextResponse, type NextRequest } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { requireUserApi, isAuthErr, type AuthCtx } from "@/lib/supabase/auth";
 import { verifyStreamTicket } from "@/lib/stream-ticket";
 import { recordAccess, READ_ACTIONS, ACCESS_THROTTLE_MS } from "@/lib/audit";
@@ -32,6 +36,7 @@ import type { StreamDenyCode } from "@/lib/live-access";
 
 const ML_URL = process.env.NEXT_PUBLIC_ML_SERVICE_URL ?? "";
 const ML_TOKEN = process.env.ML_SERVICE_TOKEN ?? "";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function validSegment(segment: string): boolean {
   if (!/^[A-Za-z0-9._-]+$/.test(segment)) return false;
@@ -62,19 +67,32 @@ export async function GET(
   }
 
   const { cameraId, segment } = await ctx.params;
-  if (!ML_URL || !validSegment(segment)) {
+  // cameras.id is a uuid: anything else is a 404 before any lookup or ledger row.
+  if (!ML_URL || !validSegment(segment) || !UUID_RE.test(cameraId)) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
   const supabase = await createClient();
-  const { data: camera } = await supabase
+  const { data: camera, error: cameraErr } = await supabase
     .from("cameras")
     .select("id, enabled")
     .eq("id", cameraId)
     .maybeSingle();
 
+  if (cameraErr) return deny(cameraId, "permission_check_failed", auth, request);
   if (!camera) {
-    return NextResponse.json({ error: "camera not found" }, { status: 404 });
+    // RLS hides every camera the caller may not see (default-deny since
+    // migration 20261207100000). Admins see them all, so for them this
+    // really is a missing camera.
+    if (auth.profile.role === "admin") {
+      return NextResponse.json({ error: "camera not found" }, { status: 404 });
+    }
+    // A non-admin gets the same refusal whether the camera exists or not;
+    // the ledger row is written only for a real camera, so a walk over
+    // random ids cannot flood it.
+    return deny(cameraId, "camera_not_authorized", auth, request, {
+      record: await cameraExists(cameraId),
+    });
   }
   if (!camera.enabled) {
     // A disabled camera can still have a live capture session on the ML side
@@ -83,23 +101,25 @@ export async function GET(
   }
 
   // Per-camera authorization. user_can_see_camera runs as the calling user
-  // (auth.uid()) and mirrors the RLS policies: admins always pass; a camera
-  // with no permission rows is unrestricted; otherwise only listed users pass.
-  // This is defence-in-depth for the RLS view of the world — the live rule
-  // below is stricter. The optional ?ticket above is a third layer, and
-  // authorization must never depend on it (hls.js can drop the query param).
+  // (auth.uid()) and is the helper the RLS policies use: admins always pass;
+  // anyone else only with a camera_permissions row naming them (default-deny
+  // since migration 20261207100000). The camera read above already went
+  // through it; this and the explicit row check below are defence in depth.
+  // The optional ?ticket above is a further layer, and authorization must
+  // never depend on it (hls.js can drop the query param).
   // Enforced on BOTH playlist and segment requests.
   const { data: canSee, error: permErr } = await supabase.rpc("user_can_see_camera", {
     p_camera_id: cameraId,
   });
   if (permErr) return deny(cameraId, "permission_check_failed", auth, request);
-  if (canSee === false) return deny(cameraId, "camera_not_authorized", auth, request);
+  // The helper answers true or false, never NULL; anything but true refuses.
+  if (canSee !== true) return deny(cameraId, "camera_not_authorized", auth, request);
 
-  // Live masking is best-effort (a missed face is visible), so an implicit
-  // "nobody restricted this camera yet"
-  // is not a grant: a non-admin needs a row naming them on this camera.
-  // (RLS on camera_permissions exposes only the caller's own rows, so this
-  // read is safe on the user-scoped client.)
+  // Live masking is best-effort (a missed face is visible), so live video
+  // must never rest on an implicit rule: a non-admin needs a row naming them
+  // on this camera, read here directly — even if the helper above were ever
+  // loosened again. (RLS on camera_permissions exposes only the caller's own
+  // rows, so this read is safe on the user-scoped client.)
   if (auth.profile.role !== "admin") {
     const { data: grant, error: grantErr } = await supabase
       .from("camera_permissions")
@@ -165,18 +185,39 @@ async function deny(
   code: DenyCode,
   auth: AuthCtx,
   request: NextRequest,
+  { record = true }: { record?: boolean } = {},
 ): Promise<NextResponse> {
-  await recordAccess({
-    action: READ_ACTIONS.STREAM_DENIED,
-    detail: `camera=${cameraId} · reason=${code}`,
-    userId: auth.user.id,
-    userEmail: auth.user.email,
-    request,
-    throttleMs: ACCESS_THROTTLE_MS,
-    probeDb: true,
-  });
+  if (record) {
+    await recordAccess({
+      action: READ_ACTIONS.STREAM_DENIED,
+      detail: `camera=${cameraId} · reason=${code}`,
+      userId: auth.user.id,
+      userEmail: auth.user.email,
+      request,
+      throttleMs: ACCESS_THROTTLE_MS,
+      probeDb: true,
+    });
+  }
   return NextResponse.json(
     { error: "forbidden: no access to this camera", code },
     { status: 403 },
   );
+}
+
+/**
+ * Whether the camera row exists at all, read past RLS. Only decides whether a
+ * non-admin's refusal is worth a ledger row — never sent to the caller. A
+ * failed lookup counts as "exists": the ledger errs towards a row.
+ */
+async function cameraExists(cameraId: string): Promise<boolean> {
+  try {
+    const { data, error } = await createServiceClient()
+      .from("cameras")
+      .select("id")
+      .eq("id", cameraId)
+      .maybeSingle();
+    return error ? true : data !== null;
+  } catch {
+    return true;
+  }
 }

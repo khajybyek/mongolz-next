@@ -74,6 +74,7 @@ function streamUrlFor(id: string, ticket: string): string {
 export function WallView({
   cameras,
   isAdmin,
+  noneShared = false,
   activeIds,
   privateIds = [],
   failClosedIds = [],
@@ -81,6 +82,8 @@ export function WallView({
 }: {
   cameras: WallCamera[];
   isAdmin: boolean;
+  /** A non-admin with no camera shared with them at all (lib/camera-visibility.ts). */
+  noneShared?: boolean;
   activeIds: string[];
   /** Streaming cameras in private mode (ADR 0012). */
   privateIds?: string[];
@@ -266,7 +269,7 @@ export function WallView({
     return (
       <div className="h-screen flex flex-col items-center justify-center gap-4 text-text-muted">
         <Power className="w-16 h-16" />
-        <div className="text-lg">{t("wall_no_cameras")}</div>
+        <div className="text-lg text-center px-6 max-w-xl">{noneShared ? t("cam_none_shared") : t("wall_no_cameras")}</div>
       </div>
     );
   }

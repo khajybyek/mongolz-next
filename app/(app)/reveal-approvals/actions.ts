@@ -12,6 +12,8 @@ import { canReadRevealOutput, readRevealAuthority } from "@/lib/reveal-authority
 import { mlTriggerReveal, MLError } from "@/lib/ml-client";
 import { ensureFreshReauth } from "@/lib/auth/step-up";
 import { notifyRevealDecision } from "@/lib/notify";
+import { auditRow, REVEAL_LEDGER_ACTIONS, revealLedgerDetail } from "@/lib/audit";
+import { isDatabaseVerdict } from "@/lib/reveal-self-approval";
 
 /**
  * 4-eyes reveal decisions. Both actions return a result object (never throw)
@@ -21,18 +23,48 @@ import { notifyRevealDecision } from "@/lib/notify";
  */
 export type DecisionResult =
   | { ok: true }
-  | { error: "REAUTH_REQUIRED" | "INVALID" | "NOT_FOUND" | "ALREADY_DECIDED" | "SELF" | "ML_FAILED" | "DB"; detail?: string };
+  | {
+      error: "REAUTH_REQUIRED" | "INVALID" | "NOT_FOUND" | "ALREADY_DECIDED" | "SELF" | "ML_FAILED" | "DB" | "AUDIT_UNAVAILABLE";
+      detail?: string;
+    };
 
 const jobIdSchema = z.guid();
 const reasonSchema = z.string().trim().min(3).max(500);
 
-async function audit(action: string, detail: string, userId: string, userEmail: string) {
+/**
+ * Write one ledger row. Returns true only when the database confirmed it.
+ * Callers that merely annotate ignore the answer; the approval ledger row is
+ * load-bearing (claim_reveal_job requires it) and refuses on false.
+ *
+ * `jobId` becomes the row's subject_id (20261207120000). claim_reveal_job()
+ * matches the REVEAL_APPROVE row by it; the follow-up rows of an approval
+ * (*_ABORTED, REVEAL_APPROVE_DEFERRED) keep the same subject. REVEAL_REJECT
+ * passes none: it is written after its state change, so while the web runs
+ * ahead of the migration a subject would only cost the reject its audit row.
+ */
+async function audit(
+  action: string,
+  detail: string,
+  userId: string,
+  userEmail: string,
+  jobId?: string,
+): Promise<boolean> {
   const svc = createServiceClient();
   const h = await headers();
   const ip = h.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
   try {
-    await svc.from("audit_log").insert({ action, detail, user_id: userId, user_email: userEmail, ip });
-  } catch {}
+    const res = await svc
+      .from("audit_log")
+      .insert(auditRow({ action, detail, userId, userEmail, ip, subjectId: jobId }));
+    if (res?.error) {
+      console.error(`[reveal-approvals] audit insert ${action}:`, res.error.message);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error(`[reveal-approvals] audit insert ${action}:`, e instanceof Error ? e.message : e);
+    return false;
+  }
 }
 
 export async function approveRevealAction(jobIdRaw: string): Promise<DecisionResult> {
@@ -65,6 +97,21 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
   // 4-eyes: the approver MUST differ from the requester (also a DB CHECK).
   if (job.requested_by === ctx.user.id) return { error: "SELF" };
 
+  // Ledger FIRST (migration 20261206120000). claim_reveal_job() runs a 4-eyes
+  // job only while this approver's REVEAL_APPROVE row — subject_id = the job
+  // (20261207120000) — exists, and the durable ML worker claims a queued row
+  // within seconds without waiting for this action. So the row is committed
+  // before the job can become queued, and an audit outage (or a web build
+  // running ahead of that migration) refuses the approval.
+  const approved = await audit(
+    REVEAL_LEDGER_ACTIONS.APPROVE,
+    revealLedgerDetail(job.id, `requested_by=${job.requested_email} → approved for durable processing`),
+    ctx.user.id,
+    ctx.user.email,
+    job.id,
+  );
+  if (!approved) return { error: "AUDIT_UNAVAILABLE" };
+
   // Compare-and-set on status: two concurrent approvals (or approve+reject)
   // must not both pass — only the transition from pending_approval wins.
   const { data: transitioned, error } = await svc
@@ -80,9 +127,34 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
     .select("id");
   if (error) {
     console.error("[reveal-approvals] approve update:", error.message);
+    // A SQLSTATE means the update rolled back: correct the ledger. Without one
+    // the outcome is unknown — the row may be queued under this approval, and
+    // the REVEAL_APPROVE row above is then exactly right — so it stands.
+    if (isDatabaseVerdict(error)) {
+      await audit(
+        REVEAL_LEDGER_ACTIONS.APPROVE_ABORTED,
+        revealLedgerDetail(job.id, `approval not applied (database refused: ${error.code}) · nothing queued`),
+        ctx.user.id,
+        ctx.user.email,
+        job.id,
+      );
+    }
     return { error: "DB" };
   }
-  if (!transitioned || transitioned.length === 0) return { error: "ALREADY_DECIDED" };
+  if (!transitioned || transitioned.length === 0) {
+    // Someone else decided first (approved or rejected): this approval did
+    // not queue anything. The REVEAL_APPROVE row above stays (the ledger is
+    // append-only); this row says it had no effect. It cannot authorise the
+    // job either way: the claim pairs the row with reveal_jobs.approved_by.
+    await audit(
+      REVEAL_LEDGER_ACTIONS.APPROVE_ABORTED,
+      revealLedgerDetail(job.id, "approval not applied — the request was already decided by someone else"),
+      ctx.user.id,
+      ctx.user.email,
+      job.id,
+    );
+    return { error: "ALREADY_DECIDED" };
+  }
 
   // Now that a second admin has approved, actually kick off the ML decrypt.
   // (start/route deliberately does NOT trigger — the 4-eyes gate lives here.)
@@ -100,17 +172,12 @@ export async function approveRevealAction(jobIdRaw: string): Promise<DecisionRes
       `job ${job.id} approved but ML trigger failed: ${msg}`,
       ctx.user.id,
       ctx.user.email,
+      job.id,
     );
     // The durable worker will discover the queued row. A late HTTP failure
     // must never overwrite processing/completed or undo a valid approval.
   }
 
-  await audit(
-    "REVEAL_APPROVE",
-    `job ${job.id} (requested_by=${job.requested_email}) → approved for durable processing`,
-    ctx.user.id,
-    ctx.user.email,
-  );
   // Tell the requester after the action has returned; best-effort, never
   // affects the DecisionResult.
   after(() =>

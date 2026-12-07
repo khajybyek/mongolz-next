@@ -41,7 +41,7 @@ Pre-written answers to questions the capstone panel is most likely to ask. Pract
 
 > "`public` schema-д 23 хүснэгт, бүгд дээр RLS асаалттай; 22 хүснэгт дээр нийт 46 policy. Үлдсэн нэг нь (`retention_deletion_queue`) policy-гүй — RLS асаалттай мөртлөө policy байхгүй нь Postgres-д «хэн ч уншиж чадахгүй» гэсэн үг, зөвхөн `service_role` cron хандана. Pattern нь:
 > - admin (full access via `current_user_role()` helper, SECURITY DEFINER)
-> - viewer (read-only, no `cameras.url`, no recording bytes)
+> - viewer (read-only, no `cameras.url`, no recording bytes; зөвхөн `camera_permissions`-ээр өөрт нь олгосон камерууд — 20261207100000-аас хойш default-deny)
 > - auditor (зөвхөн `audit_log` хүснэгт + `/audit*` route)
 > - anon (огт хандах эрхгүй)
 >
