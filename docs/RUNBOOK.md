@@ -130,10 +130,12 @@ Per-incident playbooks:
    did not take effect (job not created; approval lost the race or was refused by the database).
    Everything recorded about one job: `SELECT * FROM audit_log WHERE subject_id = '<job id>' ORDER BY id`
    (older rows: `detail LIKE 'job <job id> %'`).
-   Jobs whose ledger rows were written before 20261207120000 carry no `subject_id` and are never claimed
-   (production had one, stale in `pending_approval`, on 2026-12-06): reject them in `/reveal-approvals`,
-   or list and fail them with the statements in the header of
-   `supabase/migrations/20261207120000_audit_subject_and_hash_v2.sql`; the requester resubmits.
+   Jobs whose ledger rows were written before 20261207120000 carry no `subject_id` and can never be
+   claimed (production had one, stale in `pending_approval`, on 2026-12-06). The migration fails every
+   such `pending_approval` / `queued` job (`error_message` 'Cancelled: reveal ledger rows carry no subject
+   id …'); the requester resubmits. Rejecting it in `/reveal-approvals` before the push is tidier (audited).
+   If one turns up later (e.g. after a rollback window), run, as postgres,
+   `select * from private.fail_reveal_jobs_without_subject_ledger();` — it returns the ids it failed.
    A row with `approval_required = false` is the super admin's own
    reveal, which by owner decision needs no second admin (ADR 0003 amendment): check that
    `requested_by` is the super admin and that a `REVEAL_SUPER_ADMIN_SELF_APPROVED` audit row names the job
@@ -162,7 +164,16 @@ Each row is checked by its own `hash_version`: 1 = the legacy `concat_ws('|', �
 before 20261207120000), 2 = the length-prefixed encoding (ADR 0004 amendment). A row with a NULL
 `row_hash` or an unknown version is always reported. Version 1 rows do not cover `ip` or `id`, and a `|`
 inside `detail` / `user_email` can move a field boundary — such an edit to an old row is invisible to the
-verifier and to the anchors (§5b); version 2 rows have neither gap.
+verifier and to the anchors (§5b); version 2 rows have neither gap. Version 1 rows are also accepted when
+they chain to the `prev_hash` stored on them and that predecessor still exists (rows interleaved by the
+insert race closed in 20260923100000). Version 2 rows have no such tolerance: each must chain to the row
+immediately before it by id, so a row spliced into an id gap (or appended with a forged link) is caught —
+the row after it is reported even when the anchored head is unchanged.
+
+Before the first push of 20261207120000, count rows the new verifier will report that the old one
+skipped: `select count(*) from audit_log where row_hash is null;` — expected 0 (every NULL was
+backfilled). If not 0, they will turn `/api/slo-status` and `/api/audit/verify` red right after the push:
+record them as evidence first (do not backfill silently).
 
 Preserve as evidence — **do not backfill**. See [BREAK_GLASS.md §5](BREAK_GLASS.md).
 
@@ -753,6 +764,16 @@ recording without a camera (browser upload, deleted camera) is visible to
 admins and to the uploader named in `upload_jobs`. A viewer with nothing
 shared sees "No camera has been shared with you — ask an administrator" on
 `/playback`, `/grid`, `/wall`, `/live` and the dashboard.
+
+**Deploying 20261207100000:** after the push, viewers see nothing until
+granted — every viewer account (and any `/wall` or `/grid` kiosk signed in as
+a viewer) loses every camera, recording, schedule and health row the moment
+the migration lands, because production had no `camera_permissions` rows
+(2026-12-06). Grant the cameras each viewer should keep **before** the push
+(the old helper already honours a row that names the viewer, so there is no
+empty window), or announce the change. A legacy baked upload stays listed
+for its uploader but cannot be played back by them (the storage policy is
+camera-based).
 
 **Grant access:** `/cameras` → the camera's "Live: …" badge (or open
 `/cameras/<id>/permissions`) → pick the viewer → `View` → Grant. A TOTP

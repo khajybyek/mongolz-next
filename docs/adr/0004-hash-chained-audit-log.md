@@ -144,9 +144,20 @@ human-readable string was load-bearing.
 - `verify_audit_chain()` checks each row by its own version (version 1
   exactly as before); a NULL `row_hash` or an unknown version is always
   reported (the previous condition let a NULL `row_hash` pass when its
-  `prev_hash` named an existing row).
-- Browser roles (`anon`, `authenticated`) lose every write privilege on
-  `audit_log`, and `anon` loses SELECT, so a browser token cannot write a
+  `prev_hash` named an existing row). Version 1 keeps its tolerance for
+  rows interleaved by the pre-20260923100000 insert race (accepted when
+  they chain to the `prev_hash` stored on them and that predecessor
+  exists). Version 2 has none: the stored `prev_hash` must be the
+  `row_hash` of the previous row by id. With the tolerance, the table
+  owner could disable the trigger, splice a correctly hashed forged row
+  into an id gap (or append one with a genesis link) and still verify,
+  with the anchored head unchanged; under the strict rule the row after
+  the splice is reported. The trigger's advisory lock and id re-draw make
+  the strict rule free of false positives (6 concurrent writers × 150
+  inserts: every row chained to its predecessor by id).
+- Browser roles (`anon`, `authenticated`) lose every privilege on
+  `audit_log` (PostgreSQL 17's MAINTAIN included) except authenticated's
+  SELECT, so a browser token cannot write a
   ledger row with a chosen `subject_id` even if a later policy allowed
   it. Writers are the service role and postgres-owned SECURITY DEFINER
   functions that insert literal, non-`REVEAL_*` actions.
@@ -165,6 +176,8 @@ human-readable string was load-bearing.
   `20261207120000`). Until the migration runs, only reveal ledger
   writes fail (closed, `AUDIT_UNAVAILABLE`); logins and every other
   audit write never send `subject_id`. Ledger rows written before the
-  web change carry no `subject_id`, so their jobs can never be claimed
-  (production: one stale `pending_approval` job, accepted).
+  web change carry no `subject_id`, so their jobs can never be claimed;
+  the migration fails every such `pending_approval` / `queued` job
+  (`private.fail_reveal_jobs_without_subject_ledger()`; production: one
+  stale `pending_approval` job) so none waits in `queued` for ever.
 - Recomputing one row by hand: RUNBOOK §5b.

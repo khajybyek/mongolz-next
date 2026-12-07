@@ -120,7 +120,11 @@ describe("no other writer names subject_id", () => {
   it("only lib/audit.ts#auditRow (and the generated types) put subject_id into a row", () => {
     const writers = ["app", "lib", "components", "scripts", join("supabase", "functions")]
       .flatMap((d) => sources(join(ROOT, d)))
-      .filter((f) => /\bsubject_id\s*:/.test(readFileSync(f, "utf8")))
+      // `subject_id: x`, a shorthand `{ subject_id }` / `, subject_id,` and a
+      // quoted key `"subject_id":` all put the column into a row.
+      .filter((f) =>
+        /\bsubject_id\s*:|[{,]\s*subject_id\s*[,}]|["'`]subject_id["'`]\s*:/.test(readFileSync(f, "utf8")),
+      )
       .map((f) => relative(ROOT, f).split(sep).join("/"))
       .sort();
     // A new writer that always sends subject_id (even null) would fail every
@@ -193,10 +197,16 @@ describe("migration 20261207120000 — what the web relies on", () => {
     expect(sql).toMatch(/create index audit_log_action_subject_idx\s+on public\.audit_log \(action, subject_id\)\s+where subject_id is not null;/);
   });
 
-  it("takes every write privilege on audit_log away from browser roles", () => {
-    expect(sql).toMatch(
-      /revoke insert, update, delete, truncate, references, trigger\s+on public\.audit_log from anon, authenticated;/,
-    );
-    expect(sql).toMatch(/revoke select on public\.audit_log from anon;/);
+  it("takes every privilege on audit_log (MAINTAIN included) away from browser roles but authenticated's read", () => {
+    expect(sql).toMatch(/revoke all on public\.audit_log from anon, authenticated;/);
+    const grants = [...sql.matchAll(/^grant ([^;]+) on public\.audit_log to ([^;]+);/gm)].map((m) => `${m[1]} -> ${m[2]}`);
+    expect(grants).toEqual(["select -> authenticated"]);
+  });
+
+  it("verifies version 2 rows only against the previous row by id (no recorded-link fallback)", () => {
+    const v2 = sql.slice(sql.indexOf("elsif rec.hash_version = 2 then"), sql.indexOf("-- Unknown encoding: never accepted."));
+    expect(v2).toContain("rec.prev_hash = coalesce(prev_row, genesis)");
+    expect(v2).toContain("by_order = rec.row_hash");
+    expect(v2).not.toMatch(/by_link|rec\.prev_hash,\s*rec\.id/);
   });
 });

@@ -7,7 +7,10 @@
 --     under version 2;
 --   * verify_audit_chain() checks version 1 history and version 2 rows each by
 --     its own version, and reports tampering with any version 2 column,
---     subject_id included (the same edits on a version 1 row go unseen);
+--     subject_id included (the same edits on a version 1 row go unseen), and
+--     a version 2 row spliced into an id gap or appended with a forged link;
+--   * stale jobs whose ledger rows carry no subject_id are failed, not left
+--     queued for ever;
 --   * claim_reveal_job() matches ledger rows by subject_id, never by detail;
 --   * browser roles cannot write audit_log, and no SQL function lets them
 --     name a subject or write a REVEAL_* row.
@@ -58,7 +61,9 @@ begin
   -- cannot even read it (its read used to crash the backend through the RLS
   -- policy's private.is_admin_or_auditor() call).
   foreach r in array array['anon','authenticated'] loop
-    foreach p in array array['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] loop
+    -- MAINTAIN (PostgreSQL 17) would allow LOCK TABLE ... ACCESS EXCLUSIVE,
+    -- stalling every audited write and the reveal claim.
+    foreach p in array array['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] loop
       if has_table_privilege(r, 'public.audit_log', p) then
         offenders := offenders || format('%s:%s', r, p);
       end if;
@@ -189,6 +194,7 @@ declare
   suspect uuid := gen_random_uuid();
   prefix_job uuid := gen_random_uuid();
   subject_job uuid := gen_random_uuid();
+  request_job uuid := gen_random_uuid();
   scope jsonb;
   embedding extensions.vector := array_fill(0::real, array[512])::extensions.vector;
 begin
@@ -221,7 +227,9 @@ begin
     (prefix_job,recording,'suspect',suspect,embedding,admin_a,admin_b,
      now(),'queued','Second admin approved the prefix-only job',scope,0),
     (subject_job,recording,'suspect',suspect,embedding,admin_a,admin_b,
-     now(),'queued','Second admin approved the subject job',scope,0);
+     now(),'queued','Second admin approved the subject job',scope,0),
+    (request_job,recording,'suspect',suspect,embedding,admin_a,admin_b,
+     now(),'queued','Second admin approved the requester-side job',scope,0);
 
   -- The 20261206120000 format, without subject_id: the old claim accepted
   -- these rows; this one does not.
@@ -253,6 +261,23 @@ begin
     raise exception 'an unclaimable job changed state';
   end if;
 
+  -- The requester's side on its own: a correct REVEAL_APPROVE is present, so
+  -- only the REVEAL_REQUEST checks decide. A REVEAL_REQUEST by the approver
+  -- (not the requester) and a request-shaped row of another action do not
+  -- count; the requester's own REVEAL_REQUEST does.
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_APPROVE','approve',admin_b,request_job),
+    ('REVEAL_REQUEST','request by the wrong admin',admin_b,request_job),
+    ('REVEAL_REQUEST_ABORTED','request row of the wrong action',admin_a,request_job);
+  if public.claim_reveal_job(request_job) is not null then
+    raise exception '4-eyes job claimed without the REQUESTER''s REVEAL_REQUEST row';
+  end if;
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_REQUEST','request',admin_a,request_job);
+  if public.claim_reveal_job(request_job) is null then
+    raise exception 'job with the requester''s REVEAL_REQUEST and the approver''s REVEAL_APPROVE not claimable';
+  end if;
+
   -- The right rows, with detail that does not even mention the job: the
   -- claim reads subject_id, not prose.
   insert into public.audit_log(action,detail,user_id,subject_id) values
@@ -263,6 +288,112 @@ begin
   end if;
   if (select status from public.reveal_jobs where id = subject_job) <> 'processing' then
     raise exception 'the claimed job is not processing';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 3b. Jobs whose ledger rows carry no subject_id are failed, not left queued
+--     (private.fail_reveal_jobs_without_subject_ledger(), called once by the
+--     migration; postgres only)
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  admin_a uuid := gen_random_uuid();
+  admin_b uuid := gen_random_uuid();
+  recording uuid := gen_random_uuid();
+  suspect uuid := gen_random_uuid();
+  old_pending uuid := gen_random_uuid();   -- old-web REVEAL_REQUEST, awaiting approval
+  old_queued uuid := gen_random_uuid();    -- old-web rows, approved
+  half_queued uuid := gen_random_uuid();   -- subject request, old-web approval
+  wrong_pending uuid := gen_random_uuid(); -- subject request by the wrong admin
+  new_pending uuid := gen_random_uuid();   -- new-web request
+  new_queued uuid := gen_random_uuid();    -- new-web request + approval
+  old_processing uuid := gen_random_uuid();-- left to its lease
+  mine uuid[];
+  failed uuid[];
+  fn text := 'private.fail_reveal_jobs_without_subject_ledger()';
+  scope jsonb;
+  embedding extensions.vector := array_fill(0::real, array[512])::extensions.vector;
+begin
+  perform set_config('request.jwt.claims', '', true);
+  if has_function_privilege('anon', fn, 'execute')
+     or has_function_privilege('authenticated', fn, 'execute')
+     or has_function_privilege('service_role', fn, 'execute') then
+    raise exception '% is executable by an API role', fn;
+  end if;
+
+  insert into auth.users(id,email,email_confirmed_at,raw_user_meta_data) values
+    (admin_a,admin_a::text || '@audit-v2-stale.invalid',now(),'{}'),
+    (admin_b,admin_b::text || '@audit-v2-stale.invalid',now(),'{}');
+  insert into public.profiles(id,email) values
+    (admin_a,admin_a::text || '@audit-v2-stale.invalid'),
+    (admin_b,admin_b::text || '@audit-v2-stale.invalid')
+  on conflict (id) do nothing;
+  update public.profiles set role='admin', reveal_level=0 where id in (admin_a, admin_b);
+  insert into public.recordings(id,filename,storage_path,duration_sec) values
+    (recording,'audit-v2-stale.mp4','audit-v2-stale.enc',12.5);
+  insert into public.suspects(id,name,image_path,embedding) values
+    (suspect,'Audit v2 stale subject','audit-v2-stale.jpg',embedding);
+  scope := jsonb_build_object(
+    'version',1,
+    'recording',jsonb_build_object('id',recording::text,'filename','audit-v2-stale.mp4','duration_sec',12.5),
+    'method','suspect',
+    'targets',jsonb_build_array(jsonb_build_object('id',suspect::text,'label','Audit v2 stale subject')),
+    'threshold',0.45,
+    'start_sec',null,
+    'end_sec',null
+  );
+  insert into public.reveal_jobs(
+    id,recording_id,method,suspect_id,query_embedding,requested_by,approved_by,
+    approved_at,status,reason,request_scope,reveal_level
+  ) values
+    (old_pending,recording,'suspect',suspect,embedding,admin_a,null,null,'pending_approval','Old web request awaiting approval',scope,0),
+    (old_queued,recording,'suspect',suspect,embedding,admin_a,admin_b,now(),'queued','Old web request already approved',scope,0),
+    (half_queued,recording,'suspect',suspect,embedding,admin_a,admin_b,now(),'queued','New request approved by the old web',scope,0),
+    (wrong_pending,recording,'suspect',suspect,embedding,admin_a,null,null,'pending_approval','Request row written by the wrong admin',scope,0),
+    (new_pending,recording,'suspect',suspect,embedding,admin_a,null,null,'pending_approval','New web request awaiting approval',scope,0),
+    (new_queued,recording,'suspect',suspect,embedding,admin_a,admin_b,now(),'queued','New web request approved by the new web',scope,0),
+    (old_processing,recording,'suspect',suspect,embedding,admin_a,admin_b,now(),'processing','Old web job already processing',scope,0);
+  mine := array[old_pending, old_queued, half_queued, wrong_pending, new_pending, new_queued, old_processing];
+
+  insert into public.audit_log(action,detail,user_id,subject_id) values
+    ('REVEAL_REQUEST','recording=x · awaiting 4-eyes approval',admin_a,null),
+    ('REVEAL_REQUEST','job ' || old_queued::text || ' · request',admin_a,null),
+    ('REVEAL_APPROVE','job ' || old_queued::text || ' · approve',admin_b,null),
+    ('REVEAL_REQUEST','request',admin_a,half_queued),
+    ('REVEAL_APPROVE','job ' || half_queued::text || ' · approve',admin_b,null),
+    ('REVEAL_REQUEST','request',admin_b,wrong_pending),
+    ('REVEAL_REQUEST','request',admin_a,new_pending),
+    ('REVEAL_REQUEST','request',admin_a,new_queued),
+    ('REVEAL_APPROVE','approve',admin_b,new_queued);
+
+  select coalesce(array_agg(f.id order by f.id), '{}') into failed
+    from private.fail_reveal_jobs_without_subject_ledger() as f(id)
+   where f.id = any(mine);
+  if failed is distinct from (select array_agg(x order by x) from unnest(array[old_pending, old_queued, half_queued, wrong_pending]) x) then
+    raise exception 'fail_reveal_jobs_without_subject_ledger() failed % instead of the four unclaimable jobs', failed;
+  end if;
+  if (select count(*) from public.reveal_jobs
+       where id in (old_pending, old_queued, half_queued, wrong_pending)
+         and status = 'failed' and completed_at is not null
+         and error_message like 'Cancelled: reveal ledger rows carry no subject id%') <> 4 then
+    raise exception 'unclaimable jobs were not failed with the resubmit message';
+  end if;
+  if (select string_agg(id::text || '=' || status, ',' order by id) from public.reveal_jobs
+       where id in (new_pending, new_queued, old_processing))
+     is distinct from (select string_agg(x.id::text || '=' || x.st, ',' order by x.id)
+                         from (values (new_pending,'pending_approval'), (new_queued,'queued'),
+                                      (old_processing,'processing')) as x(id, st)) then
+    raise exception 'a claimable or processing job was touched';
+  end if;
+  -- Idempotent: nothing left to fail among these jobs.
+  if exists (select 1 from private.fail_reveal_jobs_without_subject_ledger() as f(id) where f.id = any(mine)) then
+    raise exception 'a second call failed more jobs';
+  end if;
+  -- The surviving new-web job still runs.
+  if public.claim_reveal_job(new_queued) is null then
+    raise exception 'a new-web job with subject ledger rows is not claimable';
   end if;
 end;
 $$;
@@ -284,6 +415,11 @@ declare
   b_id bigint;
   c_id bigint;
   moved bigint;
+  d_id bigint;
+  d_hash text;
+  e_id bigint;
+  f_id bigint;
+  head_hash text;
   orig public.audit_log%rowtype;
   r public.audit_log%rowtype;
   broken bigint[];
@@ -361,6 +497,59 @@ begin
     raise exception 'a chain of version 1 history and version 2 rows does not verify';
   end if;
 
+  -- 4d. Splicing and forking, as the table owner with the hash trigger off.
+  --     Undone by the sentinel exception at the end of the sub-block.
+  begin
+    insert into public.audit_log(action, detail) values ('SQL_TEST_V2_D', 'before the gap')
+      returning id, row_hash into d_id, d_hash;
+    -- An explicit id above the tail is kept: ids d+1 and d+2 stay free.
+    insert into public.audit_log(id, action, detail) values (d_id + 3, 'SQL_TEST_V2_E', 'after the gap')
+      returning id into e_id;
+    insert into public.audit_log(action, detail) values ('SQL_TEST_V2_F', 'the anchored head')
+      returning id, row_hash into f_id, head_hash;
+    if e_id <> d_id + 3 or f_id <= e_id then
+      raise exception 'fixture: expected a gap before e (d=%, e=%, f=%)', d_id, e_id, f_id;
+    end if;
+    if exists (select 1 from public.verify_audit_chain()) then
+      raise exception 'a chain with an id gap does not verify';
+    end if;
+
+    execute 'alter table public.audit_log disable trigger audit_log_hash_chain';
+    -- A forged approval in the gap, chained to the row before it and hashed
+    -- correctly over its own fields.
+    insert into public.audit_log(id, action, detail, user_id, subject_id, created_at, prev_hash, hash_version, row_hash)
+      values (d_id + 1, 'REVEAL_APPROVE', 'forged', other, subj, now(), d_hash, 2,
+              private.audit_row_hash_v2(d_hash, d_id + 1, 'REVEAL_APPROVE', 'forged', other, null, null, now(), subj));
+    execute 'alter table public.audit_log enable trigger audit_log_hash_chain';
+    if (select row_hash from public.audit_log order by id desc limit 1) is distinct from head_hash then
+      raise exception 'fixture: the head moved';
+    end if;
+    select array_agg(v.id order by v.id) into broken from public.verify_audit_chain() v;
+    if broken is distinct from array[e_id] then
+      raise exception 'a version 2 row spliced into an id gap went unseen: verify_audit_chain() reported % instead of {%}',
+        broken, e_id;
+    end if;
+
+    -- A forged row appended far above the head with a genesis link.
+    execute 'alter table public.audit_log disable trigger audit_log_hash_chain';
+    insert into public.audit_log(id, action, detail, created_at, prev_hash, hash_version, row_hash)
+      values (f_id + 100, 'REVEAL_APPROVE', 'forged, genesis link', now() - interval '30 days', repeat('0', 64), 2,
+              private.audit_row_hash_v2(repeat('0', 64), f_id + 100, 'REVEAL_APPROVE', 'forged, genesis link',
+                                        null, null, null, now() - interval '30 days', null));
+    execute 'alter table public.audit_log enable trigger audit_log_hash_chain';
+    select array_agg(v.id order by v.id) into broken from public.verify_audit_chain() v;
+    if broken is distinct from array[e_id, f_id + 100] then
+      raise exception 'a version 2 row with a forged genesis link went unseen: verify_audit_chain() reported %', broken;
+    end if;
+
+    raise exception using errcode = 'P0001', message = 'mongolz_test_undo_splice';
+  exception when raise_exception then
+    if sqlerrm <> 'mongolz_test_undo_splice' then raise; end if;
+  end;
+  if exists (select 1 from public.verify_audit_chain()) then
+    raise exception 'fixture: the splice sub-block was not undone';
+  end if;
+
   -- 4c. Tampering, as the table owner with the guard off (rolled back).
   execute 'alter table public.audit_log disable trigger audit_log_no_update';
 
@@ -379,8 +568,11 @@ begin
   for i in 1 .. array_length(cases, 1) loop
     execute format('update public.audit_log set %s where id = %s', cases[i][1], b_id);
     if cases[i][2] = 'moved' then
+      -- Version 2 rows must link to the previous row by id: moving b away
+      -- breaks c (its prev_hash is b's, its predecessor is now a) and the
+      -- moved row (its predecessor is now c).
       moved := b_id + 1000000;
-      expected := array[moved];
+      expected := array[c_id, moved];
     elsif cases[i][2] = 'b,c' then
       moved := b_id;
       expected := array[b_id, c_id];

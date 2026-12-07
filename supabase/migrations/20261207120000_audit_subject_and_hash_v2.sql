@@ -54,6 +54,10 @@
 --      version, or a NULL row_hash, is always reported. (The 20260923100000
 --      condition let a NULL row_hash through whenever its prev_hash named an
 --      existing row: NULL comparisons made the "broken" test NULL, i.e. false.)
+--      Version 1 keeps its "recorded link" fallback (an interleaved insert
+--      before 20260923100000); version 2 does not: its stored prev_hash must
+--      be the row_hash of the previous row by id, so a row spliced into an id
+--      gap or appended with a forged link breaks the row after it.
 --      Same signature and grants: /api/audit/verify and /api/slo-status are
 --      unchanged.
 --   6. claim_reveal_job(): every ledger lookup is
@@ -62,8 +66,11 @@
 --      the 4-eyes branch, REVEAL_SUPER_ADMIN_SELF_APPROVED by requested_by on
 --      the self-approval branch. No detail matching remains. Everything else
 --      is 20261206120000 verbatim.
---   7. Browser roles lose every write privilege on audit_log, and anon loses
---      SELECT (see WHO MAY WRITE A LEDGER ROW).
+--   7. Browser roles lose every privilege on audit_log (MAINTAIN included)
+--      except authenticated's SELECT (see WHO MAY WRITE A LEDGER ROW).
+--   8. private.fail_reveal_jobs_without_subject_ledger() fails the pending /
+--      queued jobs this claim can never start, and is called once (see JOBS
+--      WHOSE LEDGER ROWS CARRY NO subject_id).
 --   Unchanged: audit_log_immutable() and its UPDATE/DELETE triggers,
 --   audit_chain_head(), the grants of the trigger / verifier / head
 --   functions, and the 'job <id> · …' detail the web still writes (people
@@ -97,8 +104,9 @@
 -- WHO MAY WRITE A LEDGER ROW (and so name a subject)
 -- --------------------------------------------------
 -- Before: anon and authenticated held the default INSERT/UPDATE/DELETE/
--- TRUNCATE grants on audit_log; only RLS (one permissive policy, FOR SELECT)
--- refused their inserts. After: those grants are revoked, so a browser token
+-- TRUNCATE/MAINTAIN grants on audit_log; only RLS (one permissive policy, FOR
+-- SELECT) refused their inserts. After: all of them are revoked (only
+-- authenticated's SELECT is granted back), so a browser token
 -- is refused at the privilege check whatever policies a later migration
 -- adds. Writers: the service role (the web and the claude-analysis edge
 -- function; the web writes the ledger only after requireAdmin + step-up; the
@@ -134,31 +142,16 @@
 -- Every row written before step 1 lacks subject_id, so a job requested or
 -- approved before it can never be claimed. In production (checked
 -- 2026-12-06) that is ONE job, stale in 'pending_approval'; nothing is queued
--- or processing. Leaving it unclaimable is accepted: if a second admin
--- approves it, it becomes queued and stays there. Reject it in
--- /reveal-approvals (audited; the requester resubmits and the new request
--- carries subject_id), or list and fail such jobs (as postgres):
---   select j.id, j.status, j.requested_email, j.approved_email, j.created_at
---     from public.reveal_jobs j
---    where j.status in ('pending_approval', 'queued', 'processing')
---      and (
---        (j.approval_required and (
---           not exists (select 1 from public.audit_log l
---                        where l.action = 'REVEAL_REQUEST' and l.subject_id = j.id
---                          and l.user_id = j.requested_by)
---           or (j.approved_by is not null and not exists (
---                 select 1 from public.audit_log l
---                  where l.action = 'REVEAL_APPROVE' and l.subject_id = j.id
---                    and l.user_id = j.approved_by))))
---        or (not j.approval_required and not exists (
---              select 1 from public.audit_log l
---               where l.action = 'REVEAL_SUPER_ADMIN_SELF_APPROVED'
---                 and l.subject_id = j.id and l.user_id = j.requested_by))
---      );
---   update public.reveal_jobs
---      set status = 'failed', completed_at = now(),
---          error_message = 'Cancelled: reveal ledger rows carry no subject id (20261207120000) — submit the reveal again'
---    where id = '<job id>' and status in ('pending_approval', 'queued', 'processing');
+-- or processing. Approved after this migration, it would become queued and
+-- sit there for ever (the worker's claim returns NULL without counting an
+-- attempt). So section 8 fails every such pending_approval / queued job, with
+-- error_message 'Cancelled: reveal ledger rows carry no subject id
+-- (20261207120000) — submit the reveal again'; the requester resubmits and
+-- the new request carries subject_id. Rejecting the job in /reveal-approvals
+-- before the push (audited) is still the tidier path. After a later rollback
+-- window, list and fail such jobs again (as postgres):
+--   select * from private.fail_reveal_jobs_without_subject_ledger();
+-- A processing job is left to its lease (fail_stale_reveal_jobs()).
 --
 -- AFTER A RESTORE
 -- ---------------
@@ -180,8 +173,9 @@
 --     then correct.
 --   * Grants (only if a browser role really needs them back):
 --       grant select on public.audit_log to anon;
---       grant insert, update, delete, truncate, references, trigger
+--       grant insert, update, delete, truncate, references, trigger, maintain
 --         on public.audit_log to anon, authenticated;
+--   * Jobs failed by section 8 stay failed: their requesters submit again.
 -- ============================================================================
 
 -- ─── 1. subject_id ─────────────────────────────────────────────────────────
@@ -307,6 +301,17 @@ end;
 $$;
 
 -- ─── 5. Verifier: each row by its own version ──────────────────────────────
+-- Version 1 keeps the 20260923100000 rule byte for byte, including its
+-- "recorded link" fallback for rows interleaved by the race that migration
+-- closed. Version 2 has no fallback: since 20260923100000 the trigger
+-- serialises every insert under its advisory lock and re-draws a stale id, so
+-- a version 2 row is ALWAYS chained to the row immediately before it by id
+-- (6 workers x 150 concurrent inserts: 0 exceptions). Accepting the recorded
+-- link for version 2 would let the table owner, with the trigger disabled,
+-- splice a forged row into an id gap (prev_hash = the row before the gap) or
+-- append one anywhere with a genesis prev_hash, and still verify while the
+-- anchored head (id + row_hash) stays unchanged. Under the strict rule the
+-- row after a spliced one no longer links to its predecessor and is reported.
 create or replace function public.verify_audit_chain()
 returns table(id bigint, expected_hash text, actual_hash text, action text, created_at timestamp with time zone)
 language plpgsql
@@ -321,6 +326,7 @@ declare
   body text;
   by_order text;
   by_link text;
+  ok boolean;
 begin
   for rec in select * from public.audit_log a order by a.id asc loop
     if rec.hash_version = 1 then
@@ -340,28 +346,31 @@ begin
       --     and that predecessor still exists (an interleaved insert before
       --     20260923100000); an edited or deleted row fails both.
       by_link := encode(digest(coalesce(rec.prev_hash, '') || '|' || body, 'sha256'), 'hex');
+      ok := rec.row_hash is not null
+            and (by_order = rec.row_hash
+                 or (by_link = rec.row_hash
+                     and (rec.prev_hash = genesis
+                          or exists (select 1 from public.audit_log p
+                                     where p.row_hash = rec.prev_hash and p.id <> rec.id))));
     elsif rec.hash_version = 2 then
+      -- Strict: the stored prev_hash is the previous row's row_hash (by id;
+      -- genesis for the first row, as the trigger's coalesce writes it) and
+      -- the row's own hash reproduces over it. The first version 2 row links
+      -- to the last version 1 row like any other.
       by_order := private.audit_row_hash_v2(
-        prev_row, rec.id, rec.action, rec.detail, rec.user_id,
+        coalesce(prev_row, genesis), rec.id, rec.action, rec.detail, rec.user_id,
         rec.user_email, rec.ip, rec.created_at, rec.subject_id);
-      by_link := private.audit_row_hash_v2(
-        rec.prev_hash, rec.id, rec.action, rec.detail, rec.user_id,
-        rec.user_email, rec.ip, rec.created_at, rec.subject_id);
+      ok := rec.row_hash is not null
+            and rec.prev_hash = coalesce(prev_row, genesis)
+            and by_order = rec.row_hash;
     else
       -- Unknown encoding: never accepted.
       by_order := null;
-      by_link := null;
+      ok := false;
     end if;
 
     -- NULL-safe: a NULL row_hash or an unknown version is reported.
-    if not coalesce(
-         rec.row_hash is not null
-         and (by_order = rec.row_hash
-              or (by_link = rec.row_hash
-                  and (rec.prev_hash = genesis
-                       or exists (select 1 from public.audit_log p
-                                  where p.row_hash = rec.prev_hash and p.id <> rec.id)))),
-         false) then
+    if not coalesce(ok, false) then
       id := rec.id;
       expected_hash := by_order;
       actual_hash := rec.row_hash;
@@ -379,8 +388,9 @@ grant execute on function public.verify_audit_chain() to service_role;
 
 comment on function public.verify_audit_chain() is
   'Returns only the audit_log rows whose row_hash does not reproduce, each checked by its own '
-  'hash_version (20261207120000): version 1 = the |-joined payload, version 2 = '
-  'private.audit_row_hash_v2(). Empty = intact. service_role only.';
+  'hash_version (20261207120000): version 1 = the |-joined payload (by id order, or by its recorded '
+  'prev_hash when that predecessor exists); version 2 = private.audit_row_hash_v2() over the previous '
+  'row''s row_hash by id, with no recorded-link fallback. Empty = intact. service_role only.';
 
 -- ─── 6. Claim: ledger rows by subject id ───────────────────────────────────
 create or replace function public.claim_reveal_job(p_job_id uuid)
@@ -468,8 +478,67 @@ comment on function public.claim_reveal_job(uuid) is
   'REVEAL_SUPER_ADMIN_SELF_APPROVED row with subject_id = the job (20260930120000, 20261207120000).';
 
 -- ─── 7. Browser roles cannot write the ledger ──────────────────────────────
-revoke insert, update, delete, truncate, references, trigger
-  on public.audit_log from anon, authenticated;
--- authenticated keeps SELECT: /audit and the dashboard read it under RLS
--- (admin or auditor, second factor) and Realtime streams its inserts.
-revoke select on public.audit_log from anon;
+-- REVOKE ALL, not a list: it also takes MAINTAIN (PostgreSQL 17), which would
+-- let a browser role LOCK TABLE audit_log IN ACCESS EXCLUSIVE MODE (or
+-- VACUUM / REINDEX / CLUSTER it) and so stall every audited write and the
+-- reveal claim. Then authenticated gets SELECT back: /audit and the dashboard
+-- read it under RLS (admin or auditor, second factor) and Realtime streams
+-- its inserts. anon keeps nothing.
+revoke all on public.audit_log from anon, authenticated;
+grant select on public.audit_log to authenticated;
+
+-- ─── 8. Jobs whose ledger rows carry no subject_id ─────────────────────────
+-- Every reveal ledger row written before this migration lacks subject_id, so
+-- the claim of section 6 can never start a job requested or approved by the
+-- previous web. Left alone, such a job waits forever: approved later it
+-- becomes queued, the ML worker's claim returns NULL, worker_attempts never
+-- grows, and the job keeps being picked by runnable_reveal_jobs() and holds a
+-- slot of the worker's poll. This function fails every pending_approval or
+-- queued job the claim could never start for want of a subject ledger row,
+-- with an error message that tells the requester to submit again. It is
+-- called once below (production, 2026-12-06: the one stale pending_approval
+-- job). Processing jobs are left to their lease: a late worker write is
+-- fenced by the lease token, and fail_stale_reveal_jobs() ends them.
+-- Race-free afterwards too: the web writes REVEAL_REQUEST /
+-- REVEAL_SUPER_ADMIN_SELF_APPROVED before it inserts the job row and
+-- REVEAL_APPROVE before it moves the job to queued, so a job in either state
+-- always has its rows. postgres only (an operator after a rollback window).
+create function private.fail_reveal_jobs_without_subject_ledger()
+returns setof uuid
+language sql
+volatile
+set search_path = pg_catalog
+as $$
+  update public.reveal_jobs as j
+     set status = 'failed',
+         completed_at = now(),
+         error_message = 'Cancelled: reveal ledger rows carry no subject id (20261207120000) — submit the reveal again'
+   where j.status in ('pending_approval', 'queued')
+     and (
+       (j.approval_required and (
+          not exists (select 1 from public.audit_log l
+                       where l.action = 'REVEAL_REQUEST' and l.subject_id = j.id
+                         and l.user_id = j.requested_by)
+          or (j.approved_by is not null and not exists (
+                select 1 from public.audit_log l
+                 where l.action = 'REVEAL_APPROVE' and l.subject_id = j.id
+                   and l.user_id = j.approved_by))))
+       or (not j.approval_required and not exists (
+             select 1 from public.audit_log l
+              where l.action = 'REVEAL_SUPER_ADMIN_SELF_APPROVED'
+                and l.subject_id = j.id and l.user_id = j.requested_by))
+     )
+  returning j.id
+$$;
+
+revoke all on function private.fail_reveal_jobs_without_subject_ledger()
+  from public, anon, authenticated, service_role;
+
+comment on function private.fail_reveal_jobs_without_subject_ledger() is
+  'postgres only (20261207120000): fails every pending_approval / queued reveal job that '
+  'claim_reveal_job() can never start because its REVEAL_REQUEST, REVEAL_APPROVE or '
+  'REVEAL_SUPER_ADMIN_SELF_APPROVED row carries no subject_id (rows written before this '
+  'migration). Returns the ids it failed. Called once by the migration.';
+
+select count(*) as reveal_jobs_failed_without_subject_ledger
+  from private.fail_reveal_jobs_without_subject_ledger();
